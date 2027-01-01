@@ -101,6 +101,11 @@ test("README local links/assets resolve and development checks are described hon
   assert.doesNotMatch(readme, /docs\/v2|docs\/architecture/, "README should not reference the removed docs folder");
   assert.ok(existsSync(new URL("../../assets/aura-mcp-demo.gif", import.meta.url)), "README demo GIF must exist");
   assert.ok(existsSync(new URL("../../assets/banner-rounded.png", import.meta.url)), "README rounded banner must exist");
+  assert.ok(existsSync(new URL("../../assets/readme-workflow.png", import.meta.url)), "README workflow image must exist");
+  assert.ok(existsSync(new URL("../../assets/readme-highlights.png", import.meta.url)), "README highlights image must exist");
+  assert.match(readme, /https:\/\/aura-mcp-web\.vercel\.app\//, "README must link the official website");
+  assert.match(readme, /## Changelog[\s\S]*<details>[\s\S]*v1\.2\.0[\s\S]*v2\.5\.0/, "README must include a collapsible full changelog");
+  assert.match(readme, /\| `v1\.2\.0` \|[\s\S]*\| `v2\.5\.0` \|/, "README changelog must list original through current versions");
   assert.match(readme, /npm run verify.*live network/is);
   assert.match(readme, /## Update reminder & privacy/);
   assert.match(readme, /no usage data, prompts, files, or personal data are transferred/i);
