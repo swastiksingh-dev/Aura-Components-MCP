@@ -11,6 +11,15 @@ import { BUILD_ORDER, SERVER_MODULE, assertBundle, assertManifestComplete, bundl
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const ANSI_ESCAPE = /\x1B\[[0-9;]*m/g;
+
+function runFixture(file) {
+  const env = { ...process.env, NO_COLOR: "1" };
+  delete env.FORCE_COLOR;
+  const run = spawnSync(process.execPath, [file], { encoding: "utf8", env });
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout.replace(ANSI_ESCAPE, "").trim();
+}
 
 function readSources() {
   const sources = {};
@@ -94,9 +103,7 @@ test("scoped modules allow duplicate private names and hoist node: builtins", ()
   try {
     const file = join(dir, "fixture.cjs");
     writeFileSync(file, out);
-    const run = spawnSync(process.execPath, [file], { encoding: "utf8" });
-    assert.equal(run.status, 0, run.stderr);
-    assert.equal(run.stdout.trim(), "a.sort|a.bad|a.err:x;b.sort;b.bad;b.err:y;y.txt");
+    assert.equal(runFixture(file), "a.sort|a.bad|a.err:x;b.sort;b.bad;b.err:y;y.txt");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -234,9 +241,7 @@ test("ESM detection ignores strings, comments, regex and template text", () => {
   try {
     const file = join(dir, "fixture.cjs");
     writeFileSync(file, out);
-    const run = spawnSync(process.execPath, [file], { encoding: "utf8" });
-    assert.equal(run.status, 0, run.stderr);
-    assert.equal(run.stdout.trim(), "function 1,2");
+    assert.equal(runFixture(file), "function 1,2");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -260,9 +265,7 @@ test("control-paren regex literals and template interpolation commas are not mis
   try {
     const file = join(dir, "fixture.cjs");
     writeFileSync(file, out);
-    const run = spawnSync(process.execPath, [file], { encoding: "utf8" });
-    assert.equal(run.status, 0, run.stderr);
-    assert.equal(run.stdout.trim(), "2");
+    assert.equal(runFixture(file), "2");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -281,9 +284,7 @@ test("unspaced named imports/exports bundle correctly", () => {
   try {
     const file = join(dir, "fixture.cjs");
     writeFileSync(file, out);
-    const run = spawnSync(process.execPath, [file], { encoding: "utf8" });
-    assert.equal(run.status, 0, run.stderr);
-    assert.equal(run.stdout.trim(), "8");
+    assert.equal(runFixture(file), "8");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
