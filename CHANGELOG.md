@@ -2,10 +2,43 @@
 
 All notable changes to `aura-components-mcp`.
 
-## [Unreleased] — v2.0.0 release candidate
+## [2.5.0] - 2026-12-31
 
-Version 2.0.0 is prepared in this worktree but has not been published or tagged.
-See `docs/v2/PROGRESS.md` for the local release-preparation verification record.
+**2.5.0** is published on npm, released together with GitHub.
+
+- Evidence integrity: shared Aura/Awwwards reference resolver (ids, slugs, URLs, explicit `aura:`/`awwwards:` prefixes), blueprint accepts 1-5 mixed references with per-reference resolution reports, cached full detail snapshots reused when live Awwwards is blocked, unresolved Aura component refs rejected with actionable `BAD_ARGS` (no fabricated Awwwards URLs), and blueprint JSON spec v2 for typed mixed references.
+- Awwwards fallback: `awardClient.getAwardJson` and the official read-only Annual Awards API (`/api/annual/categories` + `/api/annual/nominees/sites/<id>`) back `aura_award_index` refresh/resume/rebuild in bounded resumable batches when the HTML listing returns HTTP 403/429; `new_winners` fallback is explicitly scoped (`annual-site-of-the-year`), bounded, keeps HTML baselines intact, and never labels annual nominees as SOTW/SOTD winners. A custom honest `aura-components-mcp/<version>` UA was accepted by Awwwards in live checks on 2026-12-31 (a browser-like UA received HTTP 403). Fixed the `stale` NaN timestamp comparison.
+- Output/catalog: stripped signed Supabase avatar URLs from author profiles and shaped rows; author/snippet fetches run in parallel; default catalogue cache TTL 300s to reduce repeated-query variance; cached award details answer immediately and static motion scans are capped at 2.5s.
+- `aura_docs_check`: honest static heuristic with `needs-update|review|unverified|current` verdicts (`current` only with `docs_note` evidence), concrete GSAP/ScrollTrigger, Tailwind, Lenis and Iconify findings with sources, provenance and `next_step` to `aura_docs_plan`/Context7.
+- Update reminders: `aura_status`/`aura_version` now return `should_notify_user`, `user_message`, `repo_url`, `star_url`, `data_transferred:false`, `update_scope` and a privacy note when npm's published main release is newer — the agent should tell the user to update, link GitHub improvements, and invite a star. Only an hourly public npm version GET; no usage or personal data transferred; compares the published main release, not branches/forks.
+- Documentation: concise HTML README with icon labels, kbd chips, a collapsible 19-version changelog, official website link, the user-provided banner and logo (`assets/banner-rounded.png`, `assets/logo.png`), new generated workflow/highlights illustrations (`assets/readme-workflow.png`, `assets/readme-highlights.png`) and animated `assets/aura-mcp-demo.gif`; an ethics/disclaimer/before-use section, compact SETUP/llms updates, removal of the local `docs/` folder and unused launch/scratch/debug files; package ships runtime `dist/`, core docs and README assets.
+
+## [2.0.1] — 2026-11-24
+
+Patch release following v2.0.0 (git tag `v2.0.0` at `1f69419`). Published on
+npm as `latest`; registry metadata records `gitHead` `b5d7908`.
+
+### Changed
+
+- Bumped package version from 2.0.0 to 2.0.1 and rebuilt `dist/server.js` with
+  the 2.0.1 version stamp (`fda7b60`).
+- Updated `test/docs-release.test.mjs` to expect package version 2.0.1
+  (`b5d7908`).
+
+### Documentation (post-publish branch updates)
+
+- Redesigned the README with an HTML layout and INSANE0777 / Awwwards-mcp
+  credit, and added `assets/awwwards-mcp-logo.png` and
+  `assets/awwwards-mcp-logo-dark.png` to the npm file allowlist (`386047f`).
+  This landed after the npm 2.0.1 publish.
+- Reconciled README, SETUP, release notes, launch handoff, and progress records
+  with the published 2.0.1 state; `test/docs-release.test.mjs` now guards those
+  facts (working tree).
+
+## [2.0.0] — 2026-11-24
+
+v2.0 release. The `v2.0.0` git tag points at `1f69419`. Historical local
+planning records were removed in the Unreleased documentation cleanup.
 
 ### Added
 
@@ -18,11 +51,11 @@ See `docs/v2/PROGRESS.md` for the local release-preparation verification record.
 
 - Removed the five `aura_inspo_*` mapper tools; use catalogue/reference search,
   `aura_diff`, and `aura_scaffold_page` instead.
-- The v2 npm package includes `docs/v2`, architecture documentation, and the
-  README banner. It remains zero-runtime-dependency and requires Node >=22. The
-  teaser clip is linked from the README but is not shipped in the tarball.
+- The published v2.0 package included docs, architecture notes and the README
+  banner. It remains zero-runtime-dependency and requires Node >=22. The teaser
+  clip was linked from the README but was not shipped in the tarball.
 
-## [Unreleased] — v2 foundation (Session 1)
+## [2.0.0] — v2 foundation (Session 1)
 
 No public tool added or removed; no dependency added. This pass establishes the
 v2 engineering baseline and fixes confirmed defects.
@@ -52,15 +85,15 @@ v2 engineering baseline and fixes confirmed defects.
   `test/build.test.mjs` fails if `dist/server.js` is stale.
 - `SETUP.md` and `llms.txt` version strings aligned to v1.7.3.
 
-### Documentation and packaging (unreleased)
+### Documentation and packaging (Session 1 baseline)
 
 - Reconciled the README and setup guide with the current 35-tool working tree,
   Node >=22 package engine, optional-browser boundaries, licensing, and evidence
   limitations. Current catalogue totals are queried at runtime rather than
   copied into marketing text.
 - Added the v2 contract documentation and original brand source/preview to the
-  npm package file allowlist. Package version remains 1.7.3; this is not a
-  published v2 release.
+  npm package file allowlist. At the Session 1 baseline, package version
+  remained 1.7.3.
 
 ## [1.7.3] — 2026-10-18
 

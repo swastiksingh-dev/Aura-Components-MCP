@@ -12,8 +12,8 @@ Thumbs.db
 *.tmp
 coverage/
 .nyc_output/
-.agent/
-.aura-componentsversion2.0/
+
+# local-only workspace files (not part of the package)
 .opencode/
-.tmp/
-tmp/
+/launch-video/
+plan.md

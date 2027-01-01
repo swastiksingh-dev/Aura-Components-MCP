@@ -3,6 +3,7 @@
 // drives it over global WebSocket CDP (navigate, viewport, evaluate,
 // screenshot), cleans up. Missing browser => BROWSER_UNAVAILABLE, never fake.
 import { awardErr, awardValidateHttpUrl } from './awards.mjs';
+import { PKG_VERSION } from './version-stamp.mjs';
 
 export const CDP_VIEWPORTS = { desktop: { width: 1440, height: 900 }, mobile: { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true } };
 export const CDP_CAPTURE_TIMEOUT_MS = 45000;
@@ -604,6 +605,6 @@ export function reduceCdpScan(url, scan, t, viewport, evidence = null) {
       gsapPresence: evidence.gsapPresent ? { status: "inferred", basis: "A GSAP global was present; its complete timeline and target semantics were not reconstructed." } : { status: "unavailable", basis: "No GSAP global was detected in this page context." },
       interactionCapture: evidence.interactionCapture || "unavailable",
     } : { status: "unavailable", basis: "No motion evidence object was returned by the browser evaluation." },
-    capturedAt: t, toolVersion: "aura/2.0.0", source: "live-browser",
+    capturedAt: t, toolVersion: "aura/" + PKG_VERSION, source: "live-browser",
   };
 }

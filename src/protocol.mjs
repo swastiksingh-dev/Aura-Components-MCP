@@ -1,11 +1,7 @@
 // Module: protocol — stdio JSON-RPC framing + MCP handshake + error codes.
 // One interface: createSession(send) -> { dispatch(msg) }. No business logic.
 
-import { createRequire } from "node:module";
-const require = createRequire(import.meta.url);
-let PKG_VERSION = "0.0.0-dev";
-try { PKG_VERSION = require("../../package.json").version; } catch { /* bundled dist: falls back below */ }
-if (PKG_VERSION === "0.0.0-dev") { try { PKG_VERSION = require("../package.json").version; } catch { /* keep dev */ } }
+import { PKG_VERSION } from "./version-stamp.mjs";
 export const SERVER_INFO = { name: "aura-components-mcp", version: PKG_VERSION };
 export const PROTOCOL_VERSION = "2024-11-05";
 

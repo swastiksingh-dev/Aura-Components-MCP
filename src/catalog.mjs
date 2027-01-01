@@ -293,8 +293,15 @@ export function assetKey(row) {
   return { id: row.id, slug: row.slug ?? null, title: row.title ?? null };
 }
 
+function compactAuthor(a) {
+  return a && typeof a === "object"
+    ? { ...(a.id !== undefined ? { id: a.id } : {}), ...(typeof a.full_name === "string" ? { full_name: a.full_name } : {}), ...(typeof a.slug === "string" ? { slug: a.slug } : {}) }
+    : null;
+}
 export function shapeRow(kind, row, cfg, withFacets) {
   const base = { ...row };
+  if (base.author && typeof base.author === "object") base.author = compactAuthor(base.author);
+  delete base.avatar_url;
   // Facets probe the FULL available code (pre-truncation) so search facets equal
   // detail facets and install-time needs: a short prefix missed late markers
   // like data-lucide (id 1572 drift). Weight uses the true length (ISS1/2/3).
@@ -361,21 +368,36 @@ export function createCatalog({ fetcher, config, now = () => Date.now(), facetsF
     cache.set(k, { t: now(), v });
     while (cache.size > MAX_KEYS) cache.delete(cache.keys().next().value);
   };
-  const authorCache = new Map(); // created_by -> profile (shared across searches)
+  const authorCache = new Map(); // created_by -> { t, v } profile (bounded + TTL)
   const inflight = new Map(); // cacheKey -> Promise (coalesce concurrent identical calls)
 
   const clampLimit = (l) => Math.min(config.maxLimit, Math.max(1, Math.floor(l ?? config.defaultLimit)));
 
+  function authorCacheGet(id) {
+    const entry = authorCache.get(id);
+    if (!entry) return null;
+    if (config.cacheTtlMs === 0 || now() - entry.t >= config.cacheTtlMs) { authorCache.delete(id); return null; }
+    return entry.v;
+  }
   async function enrichAuthors(rows) {
-    const ids = [...new Set(rows.map((r) => r.created_by).filter(Boolean).filter((id) => !authorCache.has(id)))];
+    const ids = [...new Set(rows.map((r) => r.created_by).filter(Boolean))].filter((id) => !authorCacheGet(id));
+    const fetched = new Map();
     if (ids.length) {
       try {
-        const url = base + "/rest/v1/public_author_profiles?select=id,full_name,avatar_url,slug&id=in.(" + ids.map(esc).join(",") + ")";
+        // Never request signed avatar URLs (300+ char bloat) — compact identity only.
+        const url = base + "/rest/v1/public_author_profiles?select=id,full_name,slug&id=in.(" + ids.map(esc).join(",") + ")";
         const { rows: authors } = await fetcher.getJson(url, headers);
-        for (const a of authors) { authorCache.set(a.id, a); if (authorCache.size > 500) break; }
+        for (const a of authors) {
+          const compact = compactAuthor(a);
+          fetched.set(a.id, compact);
+          if (config.cacheTtlMs > 0) {
+            authorCache.set(a.id, { t: now(), v: compact });
+            while (authorCache.size > 500) authorCache.delete(authorCache.keys().next().value);
+          }
+        }
       } catch { /* authors stay null, rows still return */ }
     }
-    return rows.map((r) => ({ ...r, author: (r.created_by && authorCache.get(r.created_by)) || null }));
+    return rows.map((r) => ({ ...r, author: (r.created_by && (fetched.get(r.created_by) ?? authorCacheGet(r.created_by))) || null }));
   }
 
   async function searchCatalog(kind, q = {}) {
@@ -476,23 +498,31 @@ export function createCatalog({ fetcher, config, now = () => Date.now(), facetsF
       // Bounded: top 5 rows, client-side sliced to 800 chars. No extra call when empty.
       // Same fetch also resolves facets.has_preview to a real boolean for those rows.
       let presence = null;
-      if ((kind === "design_systems" || kind === "skills") && rows.length) {
-        const topIds = rows.slice(0, 5).map((r) => r.id);
+      const snippetTask = (async () => {
+        if (!((kind === "design_systems" || kind === "skills") && rows.length)) return new Map();
         try {
+          const topIds = rows.slice(0, 5).map((r) => r.id);
           const idList = topIds.map((id) => escEq(id)).join(",");
           const sel = kind === "design_systems" ? "id,content,preview_html" : "id,content,source_url";
           const { rows: full } = await fetcher.getJson(base + "/rest/v1/" + kind + "?select=" + encodeURIComponent(sel) + "&id=in.(" + idList + ")", headers);
           const byId = new Map(full.map((r) => [String(r.id), r]));
           if (kind === "design_systems") presence = new Map(full.map((r) => [String(r.id), Boolean(r.preview_html)]));
-          rows = rows.map((r) => {
+          const updates = new Map();
+          for (const r of rows) {
             const f = byId.get(String(r.id));
-            if (!f) return r;
-            if (kind === "design_systems") return { ...r, preview_snippet: String(f.preview_html || "").slice(0, 800), tokens_snippet: String(f.content || "").slice(0, 800) };
-            return { ...r, content_snippet: String(f.content || "").slice(0, 800) };
-          });
-        } catch { /* snippets are best-effort; rows still return */ }
-      }
-      const enriched = await enrichAuthors(rows);
+            if (!f) continue;
+            updates.set(String(r.id), kind === "design_systems"
+              ? { preview_snippet: String(f.preview_html || "").slice(0, 800), tokens_snippet: String(f.content || "").slice(0, 800) }
+              : { content_snippet: String(f.content || "").slice(0, 800) });
+          }
+          return updates;
+        } catch { return new Map(); /* snippets are best-effort; rows still return */ }
+      })();
+      const [snippetUpdates, authored] = await Promise.all([snippetTask, enrichAuthors(rows)]);
+      const enriched = authored.map((r) => {
+        const update = snippetUpdates.get(String(r.id));
+        return update ? { ...r, ...update } : r;
+      });
       // Schema-drift gate: malformed rows are disclosed, never shaped into
       // untitled items or ".../undefined" page URLs, and never counted as
       // successful empty results (total keeps its upstream meaning).
@@ -776,10 +806,9 @@ export function createCatalog({ fetcher, config, now = () => Date.now(), facetsF
     const tagF = (kind === "components" && item.tags && item.tags.length) ? "&tags=cs.{" + String(item.tags[0]).toLowerCase() + "}" : "";
     const lim = Math.max(1, Math.min(limit || 3, 8));
     const sel = LIST_COLS[kind];
-    const idCol = (kind === "components") ? "id" : "id";
     const selfId = escEq(item.id);
     const premF = (freeOnly && (kind === "components" || kind === "assets")) ? "&premium=eq.false" : "";
-    const url = base + "/rest/v1/" + kind + "?select=" + encodeURIComponent(sel) + "&private=eq.false" + premF + tagF + "&" + idCol + "=neq." + selfId + (orParts.length ? "&or=(" + orParts.join(",") + ")" : "") + "&order=views.desc&limit=" + lim;
+    const url = base + "/rest/v1/" + kind + "?select=" + encodeURIComponent(sel) + "&private=eq.false" + premF + tagF + "&id=neq." + selfId + (orParts.length ? "&or=(" + orParts.join(",") + ")" : "") + "&order=views.desc&limit=" + lim;
     try {
       const { rows } = await fetcher.getJson(url, headers);
       const enriched = await enrichAuthors(rows);

@@ -1,9 +1,45 @@
 #!/usr/bin/env node
-// aura-components-mcp v2.0.1 — bundled (zero deps). Built by swastiksingh-dev.
+// aura-components-mcp v2.5.0 — bundled (zero deps). Built by swastiksingh-dev.
+const __AURA_BUILD_VERSION__ = "2.5.0";
+
+// ---- version-stamp.mjs ----
+const __aura_m0 = (() => {
+// Module: version-stamp — package version for direct source execution and the
+// generated bundle. The bundler prelude defines __AURA_BUILD_VERSION__ (build
+// guard rejects an unresolved version placeholder); direct ESM discovers the
+// repo package.json from the running script so the bundle stays parse-compatible
+// as a plain script.
+function readPackageVersion() {
+  const g = process.getBuiltinModule;
+  if (typeof g !== "function") return "0.0.0-dev";
+  const fs = g("node:fs");
+  const path = g("node:path");
+  let dir = path.dirname(path.resolve(process.argv[1] || "package.json"));
+  for (let depth = 0; depth < 8; depth++) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+      if (pkg && pkg.name === "aura-components-mcp" && typeof pkg.version === "string") return pkg.version;
+    } catch { /* keep walking up */ }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return "0.0.0-dev";
+}
+const PKG_VERSION = (() => {
+  if (typeof __AURA_BUILD_VERSION__ === "string") return __AURA_BUILD_VERSION__;
+  try { return readPackageVersion(); } catch { return "0.0.0-dev"; }
+})();
+
+return { PKG_VERSION };
+})();
 
 // ---- config.mjs ----
+const __aura_m1 = (() => {
+const { PKG_VERSION } = __aura_m0;
 // Module: config — one small interface (loadConfig) over all env parsing.
 // Callers learn one function; env names, defaults, and clamping live here.
+
 
 const num = (raw, fallback, { min = 1, max = 100 } = {}) => {
   const n = Number.parseInt(String(raw ?? ""), 10);
@@ -24,17 +60,21 @@ function loadConfig(env = process.env) {
     anonKey: env.AURA_SUPABASE_ANON_KEY ?? defaultKey,
     timeoutMs: num(env.AURA_TIMEOUT_MS, 12_000, { min: 1_000, max: 60_000 }),
     retries: num(env.AURA_RETRIES, 2, { min: 0, max: 5 }),
-    cacheTtlMs: num(env.AURA_CACHE_TTL_MS, 60_000, { min: 0, max: 3_600_000 }),
+    cacheTtlMs: num(env.AURA_CACHE_TTL_MS, 300_000, { min: 0, max: 3_600_000 }),
     defaultLimit: num(env.AURA_DEFAULT_LIMIT, 5, { min: 1, max: 50 }),
     maxLimit: num(env.AURA_MAX_LIMIT, 25, { min: 1, max: 50 }),
     codeChars: num(env.AURA_CODE_CHARS, 12_000, { min: 1_000, max: 60_000 }),
     contentChars: num(env.AURA_CONTENT_CHARS, 12_000, { min: 1_000, max: 60_000 }),
     freeOnlyDefault: bool(env.AURA_FREE_ONLY_DEFAULT, true),
-    userAgent: env.AURA_USER_AGENT ?? "aura-components-mcp/2.0.0",
+    userAgent: env.AURA_USER_AGENT ?? "aura-components-mcp/" + PKG_VERSION,
   };
 }
 
+return { loadConfig };
+})();
+
 // ---- http.mjs ----
+const __aura_m2 = (() => {
 // Module: http — one small interface (createFetcher) hiding timeout,
 // retry-with-backoff, error mapping, and the injectable fetch seam.
 // Tests inject a stub fetch; production passes globalThis.fetch.
@@ -119,14 +159,18 @@ function createFetcher({ fetchImpl, timeoutMs, retries, userAgent }) {
   return { getJson, getText };
 }
 
+return { createFetcher };
+})();
+
 // ---- catalog.mjs ----
+const __aura_m3 = (() => {
 // Module: catalog — the deep module. Small interface (searchCatalog,
 // getItem, getStatus) over query building, caching, truncation, author
 // enrichment, and page-URL derivation. Adapters: PostgREST via fetcher.
 
 const SITE = "https://www.aura.build";
 
-const CATALOG_SORTS = {
+const SORTS = {
   components: { popular: "views.desc", recent: "created_at.desc", trending: "views.desc", updated: "updated_at.desc" },
   skills: { popular: "views.desc", recent: "created_at.desc", trending: "views.desc", updated: "updated_at.desc" },
   assets: { popular: "views.desc", recent: "created_at.desc", trending: "views.desc", updated: "updated_at.desc" },
@@ -289,7 +333,7 @@ function buildSearchParams(kind, q = {}) {
   const offset = q.offset ?? 0;
   p.set("limit", String(limit));
   p.set("offset", String(offset));
-  const sort = CATALOG_SORTS[kind][q.sort] ?? CATALOG_SORTS[kind].popular;
+  const sort = SORTS[kind][q.sort] ?? SORTS[kind].popular;
   p.set("order", sort);
   const filters = [];
   if (kind === "components" || kind === "assets") {
@@ -415,8 +459,15 @@ function assetKey(row) {
   return { id: row.id, slug: row.slug ?? null, title: row.title ?? null };
 }
 
+function compactAuthor(a) {
+  return a && typeof a === "object"
+    ? { ...(a.id !== undefined ? { id: a.id } : {}), ...(typeof a.full_name === "string" ? { full_name: a.full_name } : {}), ...(typeof a.slug === "string" ? { slug: a.slug } : {}) }
+    : null;
+}
 function shapeRow(kind, row, cfg, withFacets) {
   const base = { ...row };
+  if (base.author && typeof base.author === "object") base.author = compactAuthor(base.author);
+  delete base.avatar_url;
   // Facets probe the FULL available code (pre-truncation) so search facets equal
   // detail facets and install-time needs: a short prefix missed late markers
   // like data-lucide (id 1572 drift). Weight uses the true length (ISS1/2/3).
@@ -483,27 +534,42 @@ function createCatalog({ fetcher, config, now = () => Date.now(), facetsFn = nul
     cache.set(k, { t: now(), v });
     while (cache.size > MAX_KEYS) cache.delete(cache.keys().next().value);
   };
-  const authorCache = new Map(); // created_by -> profile (shared across searches)
+  const authorCache = new Map(); // created_by -> { t, v } profile (bounded + TTL)
   const inflight = new Map(); // cacheKey -> Promise (coalesce concurrent identical calls)
 
   const clampLimit = (l) => Math.min(config.maxLimit, Math.max(1, Math.floor(l ?? config.defaultLimit)));
 
+  function authorCacheGet(id) {
+    const entry = authorCache.get(id);
+    if (!entry) return null;
+    if (config.cacheTtlMs === 0 || now() - entry.t >= config.cacheTtlMs) { authorCache.delete(id); return null; }
+    return entry.v;
+  }
   async function enrichAuthors(rows) {
-    const ids = [...new Set(rows.map((r) => r.created_by).filter(Boolean).filter((id) => !authorCache.has(id)))];
+    const ids = [...new Set(rows.map((r) => r.created_by).filter(Boolean))].filter((id) => !authorCacheGet(id));
+    const fetched = new Map();
     if (ids.length) {
       try {
-        const url = base + "/rest/v1/public_author_profiles?select=id,full_name,avatar_url,slug&id=in.(" + ids.map(esc).join(",") + ")";
+        // Never request signed avatar URLs (300+ char bloat) — compact identity only.
+        const url = base + "/rest/v1/public_author_profiles?select=id,full_name,slug&id=in.(" + ids.map(esc).join(",") + ")";
         const { rows: authors } = await fetcher.getJson(url, headers);
-        for (const a of authors) { authorCache.set(a.id, a); if (authorCache.size > 500) break; }
+        for (const a of authors) {
+          const compact = compactAuthor(a);
+          fetched.set(a.id, compact);
+          if (config.cacheTtlMs > 0) {
+            authorCache.set(a.id, { t: now(), v: compact });
+            while (authorCache.size > 500) authorCache.delete(authorCache.keys().next().value);
+          }
+        }
       } catch { /* authors stay null, rows still return */ }
     }
-    return rows.map((r) => ({ ...r, author: (r.created_by && authorCache.get(r.created_by)) || null }));
+    return rows.map((r) => ({ ...r, author: (r.created_by && (fetched.get(r.created_by) ?? authorCacheGet(r.created_by))) || null }));
   }
 
   async function searchCatalog(kind, q = {}) {
     const limit = clampLimit(q.limit);
     const offset = Math.max(0, q.offset ?? 0);
-    const sort = CATALOG_SORTS[kind][q.sort] ? q.sort : "popular";
+    const sort = SORTS[kind][q.sort] ? q.sort : "popular";
     const freeOnly = q.freeOnly ?? config.freeOnlyDefault;
     // Gap 1: negative_theme (exclude a theme) + min_views (quality floor). Both ride
     // the cache key so filtered/unfiltered variants never collide. Explicit
@@ -598,23 +664,31 @@ function createCatalog({ fetcher, config, now = () => Date.now(), facetsFn = nul
       // Bounded: top 5 rows, client-side sliced to 800 chars. No extra call when empty.
       // Same fetch also resolves facets.has_preview to a real boolean for those rows.
       let presence = null;
-      if ((kind === "design_systems" || kind === "skills") && rows.length) {
-        const topIds = rows.slice(0, 5).map((r) => r.id);
+      const snippetTask = (async () => {
+        if (!((kind === "design_systems" || kind === "skills") && rows.length)) return new Map();
         try {
+          const topIds = rows.slice(0, 5).map((r) => r.id);
           const idList = topIds.map((id) => escEq(id)).join(",");
           const sel = kind === "design_systems" ? "id,content,preview_html" : "id,content,source_url";
           const { rows: full } = await fetcher.getJson(base + "/rest/v1/" + kind + "?select=" + encodeURIComponent(sel) + "&id=in.(" + idList + ")", headers);
           const byId = new Map(full.map((r) => [String(r.id), r]));
           if (kind === "design_systems") presence = new Map(full.map((r) => [String(r.id), Boolean(r.preview_html)]));
-          rows = rows.map((r) => {
+          const updates = new Map();
+          for (const r of rows) {
             const f = byId.get(String(r.id));
-            if (!f) return r;
-            if (kind === "design_systems") return { ...r, preview_snippet: String(f.preview_html || "").slice(0, 800), tokens_snippet: String(f.content || "").slice(0, 800) };
-            return { ...r, content_snippet: String(f.content || "").slice(0, 800) };
-          });
-        } catch { /* snippets are best-effort; rows still return */ }
-      }
-      const enriched = await enrichAuthors(rows);
+            if (!f) continue;
+            updates.set(String(r.id), kind === "design_systems"
+              ? { preview_snippet: String(f.preview_html || "").slice(0, 800), tokens_snippet: String(f.content || "").slice(0, 800) }
+              : { content_snippet: String(f.content || "").slice(0, 800) });
+          }
+          return updates;
+        } catch { return new Map(); /* snippets are best-effort; rows still return */ }
+      })();
+      const [snippetUpdates, authored] = await Promise.all([snippetTask, enrichAuthors(rows)]);
+      const enriched = authored.map((r) => {
+        const update = snippetUpdates.get(String(r.id));
+        return update ? { ...r, ...update } : r;
+      });
       // Schema-drift gate: malformed rows are disclosed, never shaped into
       // untitled items or ".../undefined" page URLs, and never counted as
       // successful empty results (total keeps its upstream meaning).
@@ -898,10 +972,9 @@ function createCatalog({ fetcher, config, now = () => Date.now(), facetsFn = nul
     const tagF = (kind === "components" && item.tags && item.tags.length) ? "&tags=cs.{" + String(item.tags[0]).toLowerCase() + "}" : "";
     const lim = Math.max(1, Math.min(limit || 3, 8));
     const sel = LIST_COLS[kind];
-    const idCol = (kind === "components") ? "id" : "id";
     const selfId = escEq(item.id);
     const premF = (freeOnly && (kind === "components" || kind === "assets")) ? "&premium=eq.false" : "";
-    const url = base + "/rest/v1/" + kind + "?select=" + encodeURIComponent(sel) + "&private=eq.false" + premF + tagF + "&" + idCol + "=neq." + selfId + (orParts.length ? "&or=(" + orParts.join(",") + ")" : "") + "&order=views.desc&limit=" + lim;
+    const url = base + "/rest/v1/" + kind + "?select=" + encodeURIComponent(sel) + "&private=eq.false" + premF + tagF + "&id=neq." + selfId + (orParts.length ? "&or=(" + orParts.join(",") + ")" : "") + "&order=views.desc&limit=" + lim;
     try {
       const { rows } = await fetcher.getJson(url, headers);
       const enriched = await enrichAuthors(rows);
@@ -913,21 +986,27 @@ function createCatalog({ fetcher, config, now = () => Date.now(), facetsFn = nul
   return { searchCatalog, getItem, getStatus, categoryCounts, bundleItems, relatedItems, editorialPicks };
 }
 
+return { queryTokens, detectThemeHint, stemTok, tokenNear, scoreRows, matchOverlap, trendingIso, buildSearchParams, buildUrl, chunkText, slimRows, isFreeRow, assertFreeRow, isWellFormedRow, pageUrl, assetKey, shapeRow, createCatalog };
+})();
+
 // ---- protocol.mjs ----
-const SERVER_INFO = { name: "aura-components-mcp", version: "2.0.1" };
+const __aura_m4 = (() => {
+const { PKG_VERSION } = __aura_m0;
 // Module: protocol — stdio JSON-RPC framing + MCP handshake + error codes.
 // One interface: createSession(send) -> { dispatch(msg) }. No business logic.
 
+
+const SERVER_INFO = { name: "aura-components-mcp", version: PKG_VERSION };
 const PROTOCOL_VERSION = "2024-11-05";
 
-const protocolFn_err = (code, message, data) => ({ code, message, ...(data === undefined ? {} : { data }) });
+const err = (code, message, data) => ({ code, message, ...(data === undefined ? {} : { data }) });
 const Errors = {
-  parse: (m) => protocolFn_err(-32700, "Parse error" + (m ? ": " + m : "")),
-  invalidRequest: (m) => protocolFn_err(-32600, "Invalid Request" + (m ? ": " + m : "")),
-  methodNotFound: (m) => protocolFn_err(-32601, "Method not found: " + m),
-  invalidParams: (m) => protocolFn_err(-32602, "Invalid params" + (m ? ": " + m : "")),
-  upstream: (m) => protocolFn_err(-32000, "Upstream error" + (m ? ": " + m : "")),
-  notFound: (m) => protocolFn_err(-32004, m || "Not found"),
+  parse: (m) => err(-32700, "Parse error" + (m ? ": " + m : "")),
+  invalidRequest: (m) => err(-32600, "Invalid Request" + (m ? ": " + m : "")),
+  methodNotFound: (m) => err(-32601, "Method not found: " + m),
+  invalidParams: (m) => err(-32602, "Invalid params" + (m ? ": " + m : "")),
+  upstream: (m) => err(-32000, "Upstream error" + (m ? ": " + m : "")),
+  notFound: (m) => err(-32004, m || "Not found"),
 };
 
 function textResult(obj) {
@@ -980,12 +1059,16 @@ function createSession(send, { tools, handlers }) {
   return { dispatch };
 }
 
+return { SERVER_INFO, PROTOCOL_VERSION, Errors, textResult, createSession };
+})();
+
 // ---- guide.mjs ----
+const __aura_m5 = (() => {
 // Module: guide — small interface (installGuide, tokenHints, detectNeeds)
 // turning raw catalogue rows into paste-ready help: setup steps, file map,
 // dependency list, token starter. Derived from row fields, no extra fetches.
 
-const GUIDE_CDN = {
+const CDN = {
   tailwind: 'https://cdn.tailwindcss.com',
   iconify: 'https://code.iconify.design/iconify-icon/1.0.7/iconify-icon.min.js',
 };
@@ -1079,11 +1162,11 @@ function installGuide(kind, row) {
   if (kind === 'components') {
     const needs = detectNeeds(row.code || '', row.tags || []);
     if (needs.needsTailwind) {
-      deps.push({ name: 'tailwindcss', via: 'CDN or project setup', cdn: GUIDE_CDN.tailwind });
+      deps.push({ name: 'tailwindcss', via: 'CDN or project setup', cdn: CDN.tailwind });
       steps.push('Add the Tailwind CDN script to head for a quick preview, or paste the markup into a Tailwind project.');
     }
     if (needs.needsIcons) {
-      deps.push({ name: 'iconify-icon', via: 'CDN', cdn: GUIDE_CDN.iconify });
+      deps.push({ name: 'iconify-icon', via: 'CDN', cdn: CDN.iconify });
       steps.push('Add the iconify-icon CDN script so the icon tags render.');
     }
     if (needs.needsKeyframes) steps.push('Keep the embedded style block with the markup: that is where the keyframes live.');
@@ -1126,8 +1209,8 @@ function installGuide(kind, row) {
     const ph = String(row.preview_html || '');
     const pl = ph.toLowerCase();
     const has = (...ss) => ss.some((s) => pl.includes(s));
-    if (has('cdn.tailwindcss.com', 'tailwind')) deps.push({ name: 'tailwindcss', via: 'CDN (in preview_html)', cdn: GUIDE_CDN.tailwind });
-    if (has('iconify', '<svg', 'lucide', 'data-lucide')) deps.push({ name: 'iconify-icon', via: 'CDN (in preview_html)', cdn: GUIDE_CDN.iconify });
+    if (has('cdn.tailwindcss.com', 'tailwind')) deps.push({ name: 'tailwindcss', via: 'CDN (in preview_html)', cdn: CDN.tailwind });
+    if (has('iconify', '<svg', 'lucide', 'data-lucide')) deps.push({ name: 'iconify-icon', via: 'CDN (in preview_html)', cdn: CDN.iconify });
     if (has('gsap')) deps.push({ name: 'gsap', via: 'CDN (in preview_html)', cdn: 'https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js' });
     if (has('scrolltrigger')) deps.push({ name: 'gsap-ScrollTrigger', via: 'CDN (in preview_html)', cdn: 'https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js' });
     const fonts = new Set();
@@ -1326,15 +1409,16 @@ const DOCS_TRUSTED = {
   lenis: { label: 'Lenis smooth scroll', resolve: 'lenis', id: '/darkroomengineering/lenis', cdn: 'unpkg lenis@1 (confirm exact file via lookup)', aura: ['aura_motion_smooth wiring'] },
   iconify: { label: 'Iconify icons', resolve: 'iconify', id: null, cdn: 'https://code.iconify.design/iconify-icon/1.0.7/iconify-icon.min.js', aura: ['installGuide iconify-icon dep'] },
 };
-const DOCS_STALE_MARKERS = [
-  { lib: 'lenis', re: /studio-freight/i, fix: 'Package renamed studio-freight -> lenis. Swap the import/CDN path, keep option names; look unchanged.' },
+const DOCS_RULES = [
+  { id: 'lenis-renamed-package', lib: 'lenis', severity: 'fix', re: /studio-freight/i, confidence: 'high', message: 'Lenis renamed from studio-freight', fix: 'Package renamed studio-freight -> lenis. Swap the import/CDN path, keep option names; look unchanged.', source: 'https://github.com/darkroomengineering/lenis' },
+  { id: 'gsap-scrolltrigger-registration', lib: 'gsap', severity: 'review', test: (code) => /ScrollTrigger/.test(code) && !/registerPlugin\s*\([^)]*ScrollTrigger/.test(code), confidence: 'medium', message: 'ScrollTrigger is referenced without a visible gsap.registerPlugin(ScrollTrigger)', fix: 'Register ScrollTrigger in module builds (gsap.registerPlugin(ScrollTrigger)); keep animation timing and look unchanged.', source: 'https://gsap.com/docs/v3/Plugins/ScrollTrigger/' },
+  { id: 'tailwind-v3-at-directives', lib: 'tailwind', severity: 'review', re: /@tailwind\s+(base|components|utilities)\b/, confidence: 'medium', message: 'Tailwind v3 @tailwind directives detected', fix: 'Confirm your Tailwind major via fresh docs; v4 uses @import "tailwindcss" and a browser build. Keep tokens/classes visually equivalent.', source: 'https://tailwindcss.com/docs/upgrade-guide' },
+  { id: 'tailwind-play-cdn', lib: 'tailwind', severity: 'review', re: /cdn\.tailwindcss\.com/i, confidence: 'medium', message: 'Tailwind Play CDN detected', fix: 'Confirm v3 Play CDN vs v4 @tailwindcss/browser build via lookup; keep design identical.', source: 'https://tailwindcss.com/docs/installation/play-cdn' },
+  { id: 'gsap-cdn-pin', lib: 'gsap', severity: 'review', re: /cdnjs\.cloudflare\.com\/ajax\/libs\/gsap\/[\d.]+/i, confidence: 'low', message: 'Pinned GSAP CDN version detected', fix: 'Confirm the latest 3.x pin via lookup; keep behavior and look unchanged.', source: 'https://gsap.com/docs/v3/Installation/' },
+  { id: 'lenis-cdn-pin', lib: 'lenis', severity: 'review', re: /unpkg\.com\/lenis/i, confidence: 'low', message: 'Pinned Lenis CDN file detected', fix: 'Confirm the latest 1.x file via lookup; keep option names and look unchanged.', source: 'https://github.com/darkroomengineering/lenis' },
+  { id: 'iconify-cdn-pin', lib: 'iconify', severity: 'review', re: /iconify-icon\/[\d.]+/i, confidence: 'low', message: 'Pinned Iconify icon version detected', fix: 'Confirm the latest iconify-icon pin via lookup; keep icon markup unchanged.', source: 'https://iconify.design/docs/iconify-icon/' },
 ];
-const DOCS_PIN_HINTS = [
-  { lib: 'tailwind', re: /cdn\.tailwindcss\.com/i, check: 'Confirm v3 Play CDN vs v4 @tailwindcss/browser build via lookup.' },
-  { lib: 'gsap', re: /cdnjs\.cloudflare\.com\/ajax\/libs\/gsap\/[\d.]+/i, check: 'Confirm latest 3.x pin via lookup.' },
-  { lib: 'lenis', re: /unpkg\.com\/lenis/i, check: 'Confirm latest 1.x file via lookup.' },
-  { lib: 'iconify', re: /iconify-icon\/[\d.]+/i, check: 'Confirm latest iconify-icon pin via lookup.' },
-];
+const DOCS_PIN_HINTS = DOCS_RULES.filter((r) => r.id.endsWith('-pin') || r.id.endsWith('-cdn')).map((r) => ({ lib: r.lib, re: r.re, check: r.fix }));
 const DOCS_DEP_TO_LIB = { tailwindcss: 'tailwind', gsap: 'gsap', 'gsap-ScrollTrigger': 'gsap', 'iconify-icon': 'iconify' };
 function docsBad(msg) { const e = new Error(msg); e.code = 'BAD_ARGS'; throw e; }
 function docsStampFor(deps) {
@@ -1369,26 +1453,47 @@ function buildDocsCheck(input = {}) {
   if (!code.trim()) docsBad('code_excerpt must not be empty');
   if (code.length > 20000) docsBad('code_excerpt is ' + code.length + ' chars — paste excerpts under 20000 chars, not full pages');
   const note = typeof input.docs_note === 'string' && input.docs_note.trim() ? input.docs_note.trim() : null;
-  const fixes = [];
-  for (const m of DOCS_STALE_MARKERS) {
-    if (m.re.test(code)) fixes.push({ lib: m.lib, fix: m.fix });
+  const findings = [];
+  for (const rule of DOCS_RULES) {
+    const hit = rule.re ? rule.re.test(code) : rule.test(code);
+    if (!hit) continue;
+    findings.push({
+      rule: rule.id, lib: rule.lib, severity: rule.severity,
+      message: rule.message, why: 'Static heuristic matched the excerpt; live docs were not fetched.',
+      fix: rule.fix, confidence: rule.confidence, source: rule.source,
+    });
   }
-  const needs = [];
+  const fixes = findings.filter((f) => f.severity === 'fix');
+  const pinNeeds = [];
   for (const h of DOCS_PIN_HINTS) {
-    if (h.re.test(code) && !needs.includes(h.lib + ': ' + h.check)) needs.push(h.lib + ': ' + h.check);
+    if (h.re.test(code) && !pinNeeds.includes(h.lib + ': ' + h.check)) pinNeeds.push(h.lib + ': ' + h.check);
   }
-  if (note) needs.push('agent-reported docs change: ' + note.slice(0, 200));
+  const needs = [...pinNeeds, ...(note ? ['agent-reported docs change: ' + note.slice(0, 200)] : [])];
+  const needsReview = findings.some((f) => f.severity === 'review');
+  const verdict = fixes.length ? 'needs-update' : (needsReview ? 'review' : (note ? 'current' : 'unverified'));
   return {
     library: raw,
-    verdict: fixes.length ? 'needs-update' : 'current',
+    verdict,
+    findings,
     fixes,
     needs_check: needs,
-    rule: 'Fresh docs win on API, but edits must preserve the look — adapt Aura code, never restyle.',
-    stamp: { status: fixes.length || note ? 'checked-with-findings' : 'checked', findings: fixes.length + (note ? 1 : 0) },
+    rule: 'Fresh docs win on API, but edits must preserve the look — adapt Aura code, never restyle. This is a static heuristic; it does not fetch docs.',
+    provenance: {
+      mode: 'static-heuristic',
+      docs_evidence: note ? 'docs_note supplied' : null,
+      rules_checked: DOCS_RULES.length,
+      confidence: fixes.length ? 'medium' : (findings.length ? 'low' : (note ? 'medium' : 'none')),
+    },
+    next_step: { tool: 'aura_docs_plan', arguments: { library: raw, need: 'Verify the current API and version pins against fresh docs' }, why: 'Confirm the API via Context7/current official docs before changing code; keep the look identical.' },
+    stamp: { status: verdict === 'needs-update' || verdict === 'review' ? 'checked-with-findings' : (verdict === 'current' ? 'checked' : 'unchecked'), findings: findings.length },
   };
 }
 
+return { detectNeeds, facets, installGuide, combineScaffold, previewMode, tokenHints, buildPrompt, DOCS_TRUSTED, docsStampFor, buildDocsPlan, buildDocsCheck };
+})();
+
 // ---- icons.mjs ----
+const __aura_m6 = (() => {
 // Module: icons — live icon fetch (Font Awesome Free + HackerNoon pixel
 // library) over jsDelivr. One interface: getIcon({name, source, style}).
 // URLs verified live 2026-10-10; licenses verified against the repos'
@@ -1501,7 +1606,11 @@ function createIcons({ fetcher, now = () => Date.now() }) {
   return { getIcon };
 }
 
+return { ICON_CREDITS, iconCredit, createIcons };
+})();
+
 // ---- version.mjs ----
+const __aura_m7 = (() => {
 // Module: version — running vs npm-published version check. One small
 // interface (getVersion) over a registry fetch with a long cache. Never
 // throws: offline or unpublished registries return latest:null and a note.
@@ -1509,6 +1618,9 @@ function createIcons({ fetcher, now = () => Date.now() }) {
 const VERSION_TTL_MS = 60 * 60 * 1000; // re-check npm at most hourly
 const VERSION_URL = "https://registry.npmjs.org/aura-components-mcp/latest";
 const VERSION_INSTALL = "npm i -g aura-components-mcp@latest (or npx -y aura-components-mcp@latest), then restart the MCP client";
+const VERSION_REPO_URL = "https://github.com/swastiksingh-dev/Aura-Components-MCP";
+const VERSION_STAR_URL = VERSION_REPO_URL + "/stargazers";
+const VERSION_PRIVACY_NOTE = "This is only an update reminder. No usage data, prompts, files, or personal data are transferred; the server only performs a standard GET to the public npm registry version endpoint at most once per hour per process, on aura_status or aura_version calls, and compares npm's published main release, not branches or forks.";
 
 function createVersion({ fetcher, running, now = () => Date.now() }) {
   if (!fetcher || typeof fetcher.getText !== "function") throw new Error("fetcher.getText is required");
@@ -1533,11 +1645,25 @@ function createVersion({ fetcher, running, now = () => Date.now() }) {
       if (j && typeof j.version === "string" && /^\d+\.\d+\.\d+/.test(j.version)) latest = j.version;
     } catch { latest = null; }
     const behind = latest !== null && cmp(run, latest) < 0;
+    const checked = {
+      cached: false,
+      checked_at: new Date(now()).toISOString(),
+      repo_url: VERSION_REPO_URL,
+      star_url: VERSION_STAR_URL,
+      data_transferred: false,
+      update_scope: "npm published main release (not branches or forks)",
+      privacy_note: VERSION_PRIVACY_NOTE,
+    };
     const v = latest === null
-      ? { running: run, latest: null, update_available: false, cached: false, checked_at: new Date(now()).toISOString(), notice: "Could not reach the npm registry — running v" + run + ". Prefer the latest published version when you can check." }
+      ? { running: run, latest: null, update_available: false, should_notify_user: false, ...checked, notice: "Could not reach the npm registry — running v" + run + ". Prefer the latest published version when you can check. Source: " + VERSION_REPO_URL }
       : behind
-        ? { running: run, latest, update_available: true, cached: false, checked_at: new Date(now()).toISOString(), notice: "Update available: running v" + run + ", npm publishes v" + latest + ". Prefer latest — " + VERSION_INSTALL + "." }
-        : { running: run, latest, update_available: false, cached: false, checked_at: new Date(now()).toISOString(), notice: "Running v" + run + " — latest published. Prefer latest on every new session." };
+        ? {
+          running: run, latest, update_available: true, should_notify_user: true, ...checked,
+          notice: "Update reminder (no data transferred; checks npm published main release only): running v" + run + ", npm publishes v" + latest + ". Prefer latest — " + VERSION_INSTALL + ". GitHub improvements: " + VERSION_REPO_URL + " (star if useful: " + VERSION_STAR_URL + ").",
+          user_message: "A newer Aura Components MCP v" + latest + " is available (you are running v" + run + "). Updating gives better tool output and the latest fixes. Update with " + VERSION_INSTALL + ". See improvements on GitHub: " + VERSION_REPO_URL + " — if this server helps you, please star the repo: " + VERSION_STAR_URL + ". This is only an update reminder; no usage data or personal data is transferred, and it compares npm's published main release, not branches or forks.",
+          agent_instruction: "Tell the user a newer version is available, recommend updating for better output, link the GitHub repository so they can see improvements, and invite them to star the repo if it is useful. This is only a reminder: no data is transferred.",
+        }
+        : { running: run, latest, update_available: false, should_notify_user: false, ...checked, notice: "Running v" + run + " — latest published. Prefer latest on every new session. Source: " + VERSION_REPO_URL };
     cached = { t: now(), v };
     return { ...v };
   }
@@ -1545,19 +1671,23 @@ function createVersion({ fetcher, running, now = () => Date.now() }) {
   return { getVersion };
 }
 
-// ---- awards.mjs ----
-// Module: awards — award-website discovery, retrieval, parsing, ranking.
-// Reimplements the useful Awwwards-mcp behaviors (site discovery, detail
-// design-DNA, elements, taxonomy, winners) in Aura's native zero-dep style:
-// pure parsers + polite fetch client + deterministic local ranking.
-// Upstream inspiration: INSANE0777/Awwwards-mcp (MIT, (c) 2026 Afjal) —
-// behavior reimplemented here, not copied; see THIRD_PARTY_NOTICES.md.
-// No invented metadata: every record carries source/evidence fields.
+return { createVersion };
+})();
+
+// ---- awards-core.mjs ----
+const __aura_m8 = (() => {
+const { PKG_VERSION } = __aura_m0;
+// Module: awards-core — shared constants, error helpers, slug/url helpers and
+// pure aggregation helpers used across the award seams. Only the leaf version
+// stamp is imported, so every other award module may depend on this one
+// without risking a cycle.
 
 const AWARD_SCHEMA_VERSION = 1;
 const AWARD_BASE_URL = "https://www.awwwards.com";
 const AWARD_ASSETS_URL = "https://assets.awwwards.com";
-const AWARD_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 aura-components-mcp/2.0.0";
+// Honest tool UA (no disguised browser string): Awwwards' edge blocks
+// browser-like UAs with HTTP 403 while accepting the plain MCP identifier.
+const AWARD_USER_AGENT = "aura-components-mcp/" + PKG_VERSION;
 const AWARD_ALLOWED_HOSTS = ["www.awwwards.com", "awwwards.com", "assets.awwwards.com"];
 const AWARD_TIMEOUT_MS = 10000;
 const AWARD_MAX_BYTES = 2 * 1024 * 1024;
@@ -1575,13 +1705,6 @@ function awardBad(message) { return awardErr("BAD_ARGS", message); }
 function awardNotFound(message) { return awardErr("NOT_FOUND", message); }
 function awardUpstream(message) { return awardErr("UPSTREAM_ERROR", message); }
 
-const AWARD_ENTITIES = { "&quot;": '"', "&amp;": "&", "&#039;": "'", "&#39;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
-function awardDecodeEntities(s) {
-  return String(s ?? "").replace(/&(?:quot|amp|#0?39|lt|gt|nbsp);/g, (e) => AWARD_ENTITIES[e] ?? e);
-}
-function awardStripTags(s) {
-  return awardDecodeEntities(String(s ?? "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
-}
 function awardNormalizeSlug(s) {
   const v = String(s ?? "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
   if (!v || v.length > 120) throw awardBad("slug must be 1-120 chars of [a-z0-9-], got: " + String(s).slice(0, 80));
@@ -1606,6 +1729,444 @@ function awardWatchTargetSlug(raw) {
   }
   return awardNormalizeSlug(slug);
 }
+
+// ---- URL builders ----
+function awardSiteUrl(slug) { return AWARD_BASE_URL + "/sites/" + awardNormalizeSlug(slug); }
+function awardThumbnailUrl(thumbPath, size = 880) {
+  const dim = size === 440 ? "440_330" : "880_660";
+  return AWARD_ASSETS_URL + "/awards/media/cache/thumb_" + dim + "/" + String(thumbPath).replace(/^\/+/, "");
+}
+function awardElementUrl(mediaPath) { return AWARD_ASSETS_URL + "/awards/" + String(mediaPath).replace(/^\/+/, ""); }
+
+// ---- Shared pure helpers (frequency + relative luminance) ----
+function awardFreq(rows) {
+  const by = new Map();
+  for (const r of rows) for (const v of new Set((r.values || []).map((x) => String(x).toLowerCase()).filter(Boolean))) {
+    if (!by.has(v)) by.set(v, new Set());
+    by.get(v).add(r.slug);
+  }
+  return [...by].map(([value, slugs]) => ({ value, frequency: slugs.size, sourceSlugs: [...slugs].sort() }))
+    .sort((a, b) => (b.frequency - a.frequency) || a.value.localeCompare(b.value));
+}
+function awardLuminance(hex) {
+  try {
+    const ch = hex.slice(1).match(/.{2}/g).map((p) => parseInt(p, 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)));
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  } catch { return 0.5; }
+}
+
+return { AWARD_SCHEMA_VERSION, AWARD_BASE_URL, AWARD_ASSETS_URL, AWARD_USER_AGENT, AWARD_ALLOWED_HOSTS, AWARD_TIMEOUT_MS, AWARD_MAX_BYTES, AWARD_RATE_MS, AWARD_FILTERS, AWARD_FILTER_NAMES, AWARD_SECTIONS, awardErr, awardBad, awardNotFound, awardUpstream, awardNormalizeSlug, awardWatchTargetSlug, awardSiteUrl, awardThumbnailUrl, awardElementUrl, awardFreq, awardLuminance };
+})();
+
+// ---- awards-annual.mjs ----
+const __aura_m9 = (() => {
+const { awardErr, awardNormalizeSlug, awardSiteUrl } = __aura_m8;
+// Module: awards-annual — parser/mapper for Awwwards' official read-only
+// Annual Awards JSON API (/api/annual/categories and /nominees/sites/<id>).
+// Used as an honest fallback when the HTML listing crawl is blocked (403/429).
+
+
+const bound = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+const httpUrl = (value, max) => {
+  if (typeof value !== 'string') return null;
+  const raw = value.trim();
+  if (!raw || raw.length > max) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+};
+
+function awardParseAnnualCategories(json) {
+  const rows = json && Array.isArray(json.data) ? json.data : [];
+  const categories = [];
+  for (const row of rows.slice(0, 50)) {
+    const attrs = row && row.attributes;
+    if (!attrs || typeof attrs !== 'object') continue;
+    if (attrs._type && attrs._type !== 'site') continue;
+    let slug;
+    try { slug = awardNormalizeSlug(attrs.slug); } catch { continue; }
+    const nominees = Array.isArray(attrs.nominees)
+      ? attrs.nominees.filter((id) => typeof id === 'string' && id.length > 0 && id.length <= 80).slice(0, 200)
+      : [];
+    categories.push({
+      id: bound(attrs._id ?? row.id, 120),
+      name: bound(attrs.name, 120) || slug,
+      slug,
+      nominees,
+    });
+  }
+  return { categories, diagnostics: { total: rows.length, siteCategories: categories.length } };
+}
+
+function awardAnnualNomineePath(id) {
+  return '/api/annual/nominees/sites/' + encodeURIComponent(String(id));
+}
+
+function awardIsBlockedError(e) {
+  return !!(e && (e.blocked === true || e.status === 403 || e.status === 429 || /HTTP 403|blocking requests/i.test(String(e.message || ''))));
+}
+
+async function awardFetchAnnualSites(client, { categorySlugs = null, now = Date.now, budget = null, doneIds = [] } = {}) {
+  if (!client || typeof client.getAwardJson !== 'function') throw awardErr('BAD_ARGS', 'official annual API client is not available');
+  const catsRes = await client.getAwardJson('/api/annual/categories');
+  const parsedCats = awardParseAnnualCategories(catsRes.json);
+  let categories = parsedCats.categories;
+  if (Array.isArray(categorySlugs) && categorySlugs.length) categories = categories.filter((c) => categorySlugs.includes(c.slug));
+  if (!categories.length) throw awardErr('UPSTREAM_ERROR', 'official annual API returned no site categories');
+  const tasks = [];
+  const seenIds = new Set();
+  for (const cat of categories) {
+    for (const id of cat.nominees) {
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      tasks.push({ id, cat });
+    }
+  }
+  const doneSet = new Set(doneIds.map(String));
+  const pending = tasks.filter((task) => !doneSet.has(task.id));
+  const limit = Number.isFinite(Number(budget)) && Number(budget) > 0 ? Math.floor(Number(budget)) : pending.length;
+  const selected = pending.slice(0, limit);
+  const sites = [];
+  const details = [];
+  const bySlug = new Map();
+  const errors = [];
+  const retrievedAt = new Date(now()).toISOString();
+  for (const { id, cat } of selected) {
+    try {
+      const got = await client.getAwardJson(awardAnnualNomineePath(id));
+      const parsed = awardParseAnnualSite(got.json, { categoryName: cat.name, categorySlug: cat.slug, retrievedAt });
+      if (!parsed) { errors.push({ id, error: 'malformed nominee payload' }); continue; }
+      if (bySlug.has(parsed.site.slug)) {
+        const existing = bySlug.get(parsed.site.slug);
+        if (cat.name && !existing.site.awards.includes(cat.name)) existing.site.awards.push(cat.name);
+        if (cat.slug && !existing.site.tags.includes(cat.slug)) existing.site.tags.push(cat.slug);
+        if (cat.name && !existing.detail.detail.awards.some((a) => a.title === cat.name)) existing.detail.detail.awards.push({ title: cat.name, date: parsed.site.createdAt ? new Date(parsed.site.createdAt).toISOString().slice(0, 10) : null });
+        continue;
+      }
+      const entry = { site: { ...parsed.site }, detail: { slug: parsed.site.slug, detail: parsed.detail, sourceUrl: parsed.site.sourceUrl, capturedAt: retrievedAt } };
+      bySlug.set(parsed.site.slug, entry);
+      sites.push(entry.site);
+      details.push(entry.detail);
+    } catch (e) {
+      if (awardIsBlockedError(e)) throw e;
+      if (e && e.code === 'NOT_FOUND') { errors.push({ id, error: 'not found' }); continue; }
+      throw e;
+    }
+  }
+  const fetchedIds = selected.map((task) => task.id);
+  const remainingIds = pending.slice(selected.length).map((task) => task.id);
+  return { categories, sites, details, errors, retrievedAt, fetchedIds, doneIds: [...new Set([...doneSet, ...fetchedIds])], remainingIds, complete: remainingIds.length === 0, budget };
+}
+
+function awardUpsertAnnualDetails(core, details, parserVersion, opts) {
+  return core.upsertDetails(details.map((rec) => ({ ...rec, parserVersion })), opts);
+}
+
+async function awardSyncAnnual({ client, core, readJson, writeAtomic, emptyMeta, now, parserVersion, fallbackFrom = 'blocked', maxPages = 5 }) {
+  const startedAt = now();
+  const startedAtIso = new Date(startedAt).toISOString();
+  const initialMeta = readJson('meta.json', emptyMeta());
+  const active = initialMeta.annualSync && initialMeta.annualSync.complete === false ? initialMeta.annualSync : null;
+  const budget = Math.max(1, Math.min(Number(maxPages) || 5, 20));
+  const got = await awardFetchAnnualSites(client, { now, budget, doneIds: active ? active.done || [] : [] });
+  const upserted = got.sites.length ? core.upsertSites(got.sites) : { added: 0, updated: 0, total: 0 };
+  const detailsStored = awardUpsertAnnualDetails(core, got.details, parserVersion, { lock: false }).stored;
+  const finishedAt = new Date(now()).toISOString();
+  // Re-read meta after the network wait so concurrent watches/baselines are preserved.
+  const meta = readJson('meta.json', emptyMeta());
+  const sitesIndexedTotal = (active ? Number(active.sitesIndexed) || 0 : 0) + got.sites.length;
+  const totalNominees = got.doneIds.length + got.remainingIds.length;
+  meta.annualSync = { done: got.doneIds, complete: got.complete, updatedAt: finishedAt, sitesIndexed: sitesIndexedTotal };
+  meta.provenance = { source: 'official-annual-api', endpoint: '/api/annual/categories', fetchedAt: finishedAt, categories: got.categories.length, sites: got.sites.length, sitesIndexedTotal, skipped: got.errors.length, partial: !got.complete, remaining: got.remainingIds.length };
+  meta.updatedAt = finishedAt;
+  if (got.complete) {
+    meta.indexStatus = { startedAt: startedAtIso, finishedAt, pagesDone: totalNominees, pagesTotal: totalNominees, sitesIndexed: sitesIndexedTotal, source: 'official-annual-api', fallbackFrom };
+    meta.progress = [];
+    meta.crawl = { planId: 'annual-' + startedAt, cycle: ((meta.crawl && meta.crawl.cycle) || 0) + 1, tags: got.categories.map((c) => c.slug), done: got.categories.map((c) => c.slug), sitesIndexed: sitesIndexedTotal, startedAt: startedAtIso, finishedAt, source: 'official-annual-api' };
+  }
+  writeAtomic('meta.json', meta);
+  return {
+    pagesDone: got.fetchedIds.length, pagesTotal: totalNominees, sitesIndexed: got.sites.length, sitesIndexedTotal,
+    skipped: got.errors.length, completedPages: got.doneIds.length, complete: got.complete, continued: !!active,
+    pending: got.remainingIds.length, source: 'official-annual-api', fallbackFrom,
+    ...(got.complete ? { crawl: { planId: meta.crawl.planId, cycle: meta.crawl.cycle, pagesTotal: totalNominees, pagesDone: totalNominees, complete: true, startedAt: startedAtIso, finishedAt, source: 'official-annual-api' } } : {}),
+    provenance: meta.provenance, detailsStored, upserted,
+    note: got.complete
+      ? 'Awwwards HTML listing was blocked; refreshed from the official public annual API (' + got.sites.length + ' site nominees in this batch, ' + got.errors.length + ' skipped).'
+      : 'Awwwards HTML listing was blocked; annual API sync is partial (' + got.fetchedIds.length + ' fetched, ' + got.remainingIds.length + ' pending) — call resume within the bounded budget.',
+  };
+}
+
+async function awardAnnualNewWinners({ client, core, readJson, writeAtomic, emptyMeta, now, parserVersion, award, fallbackFrom = 'blocked', maxNominees = 40 }) {
+  const categorySlug = 'site-of-the-year';
+  const got = await awardFetchAnnualSites(client, { categorySlugs: [categorySlug], now, budget: Math.max(1, Math.min(Number(maxNominees) || 40, 60)) });
+  if (!got.sites.length) throw awardErr('UPSTREAM_ERROR', 'official annual API returned no site nominees for ' + categorySlug);
+  const parsed = got.sites;
+  const meta = readJson('meta.json', emptyMeta());
+  const key = 'baseline_annual_' + categorySlug;
+  const prev = meta.baselines && meta.baselines[key];
+  const day = new Date(now()).toISOString().slice(0, 10);
+  const parserStamp = { parserVersion, verdict: got.complete ? 'ok' : 'partial', blobs: parsed.length, malformed: got.errors.length, source: 'official-annual-api', category: categorySlug };
+  awardUpsertAnnualDetails(core, got.details, parserVersion, { lock: false });
+  core.upsertSites(parsed);
+  let annualNewNominees = [];
+  let seeded = false;
+  if (got.complete) {
+    const slugs = parsed.map((s) => s.slug);
+    if (!prev) {
+      meta.baselines = { ...(meta.baselines || {}), [key]: { slugs, at: new Date(now()).toISOString() } };
+      seeded = true;
+    } else {
+      const seen = new Set(prev.slugs || []);
+      annualNewNominees = parsed.filter((s) => !seen.has(s.slug));
+      meta.baselines[key] = { slugs, at: new Date(now()).toISOString() };
+    }
+    writeAtomic('meta.json', meta);
+  }
+  return {
+    day, seeded, newWinners: [], annualNewNominees, totalInListing: parsed.length,
+    parser: parserStamp, source: 'official-annual-api', fallbackFrom, degraded: true, partial: !got.complete,
+    scope: 'annual-' + categorySlug, baselinePreserved: true,
+    ...(got.remainingIds.length ? { pending: got.remainingIds.length, note_complete: false, limit_note: 'annual category exceeded the bounded fallback budget; baseline not rotated' } : {}),
+    note: 'Awwwards listing was blocked; annual API fallback is scoped to ' + categorySlug + ' nominees, keeps the HTML award baseline intact, and does not report them as new winners.',
+  };
+}
+
+function awardParseAnnualSite(json, { categoryName = null, categorySlug = null, retrievedAt = null } = {}) {
+  const attrs = json && json.data && json.data.attributes;
+  if (!attrs || typeof attrs !== 'object') return null;
+  if (typeof attrs.slug !== 'string' || !attrs.slug.trim()) return null;
+  let slug;
+  try { slug = awardNormalizeSlug(attrs.slug); } catch { return null; }
+  const title = bound(attrs.name, 200) || slug;
+  const description = bound(attrs.description, 2000) || null;
+  const liveUrl = httpUrl(attrs.url, 500);
+  const thumbnailUrl = httpUrl(attrs.thumbnail, 500) || (Array.isArray(attrs.images) ? httpUrl(attrs.images[0], 500) : null);
+  const studio = bound(attrs.designBy, 120) || null;
+  const score = typeof attrs.score === 'number' && Number.isFinite(attrs.score) ? attrs.score : null;
+  const date = typeof attrs.date === 'string' ? attrs.date.slice(0, 40) : null;
+  const sourceUrl = awardSiteUrl(slug);
+  let tag = null;
+  try { tag = categorySlug ? awardNormalizeSlug(categorySlug).slice(0, 40) : null; } catch { tag = null; }
+  const site = {
+    slug,
+    title,
+    createdAt: Date.parse(attrs.date) || 0,
+    tags: tag ? [tag] : [],
+    thumbnailPath: '',
+    ...(thumbnailUrl ? { thumbnailUrl } : {}),
+    liveUrl,
+    detailPath: '/sites/' + slug,
+    awards: categoryName ? [categoryName] : [],
+    studio,
+    source: 'awwwards',
+    sourceUrl,
+    ...(score !== null ? { score } : {}),
+  };
+  const detail = {
+    slug,
+    title,
+    description,
+    palette: [],
+    technologies: [],
+    elements: [],
+    awards: categoryName ? [{ title: categoryName, date }] : [],
+    nominee: true,
+    score,
+    ogImage: thumbnailUrl,
+    liveUrl,
+    source: 'awwwards',
+    sourceUrl,
+    retrievedAt: retrievedAt || new Date().toISOString(),
+  };
+  return { site, detail };
+}
+
+return { awardParseAnnualCategories, awardAnnualNomineePath, awardIsBlockedError, awardFetchAnnualSites, awardUpsertAnnualDetails, awardSyncAnnual, awardAnnualNewWinners, awardParseAnnualSite };
+})();
+
+// ---- reference-resolve.mjs ----
+const __aura_m10 = (() => {
+const { awardBad, awardNormalizeSlug } = __aura_m8;
+// Module: reference-resolve — shared parsing/classification for Aura catalogue
+// references and Awwwards site references. Accepts id/slug/URL forms, rejects
+// cross-kind mistakes with an actionable error, and never fabricates a URL.
+
+
+const AURA_HOSTS = new Set(['aura.build', 'www.aura.build']);
+const AWARD_HOSTS = new Set(['awwwards.com', 'www.awwwards.com']);
+const AURA_KINDS = new Set(['aura_component', 'aura_skill', 'aura_design_system']);
+const KIND_LABELS = {
+  aura_component: 'Aura component',
+  aura_skill: 'Aura skill',
+  aura_design_system: 'Aura design system',
+  awwwards_site: 'Awwwards site',
+};
+
+const refBad = awardBad;
+
+function looksLikeAuraId(value) {
+  const s = String(value ?? '').trim();
+  if (!s) return false;
+  if (/^\d+$/.test(s)) return true;
+  return /^[0-9a-f]{4,64}$/i.test(s) && /[0-9]/.test(s) && /[a-f]/i.test(s);
+}
+
+function decodeSeg(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function parseUrlLike(text) {
+  let candidate = text;
+  if (/^(?:www\.)?(?:aura\.build|awwwards\.com)\//i.test(candidate)) candidate = 'https://' + candidate;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) return null;
+  let url;
+  try {
+    url = new URL(candidate);
+  } catch {
+    throw refBad('invalid reference URL: ' + candidate.slice(0, 160));
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw refBad('reference URL must use http or https');
+  const host = url.hostname.toLowerCase();
+  const segs = url.pathname.split('/').filter(Boolean).map(decodeSeg);
+  if (segs.some((seg) => /\s/.test(seg))) throw refBad('reference URL path contains whitespace');
+  if (AURA_HOSTS.has(host)) {
+    if (segs[0] === 'component' && segs[1] && segs.length === 2) return { kind: 'aura_component', value: segs[1], source: 'url' };
+    if (segs[0] === 'skills' && segs[1] && segs.length === 2) return { kind: 'aura_skill', value: segs[1], source: 'url' };
+    if (segs[0] === 'design-systems' && segs[1] && segs.length === 2) return { kind: 'aura_design_system', value: segs[1], source: 'url' };
+    if (segs[0] === 'components') throw refBad('Aura search URL does not identify one component; pass a component id, slug or /component/<slug> URL');
+    throw refBad('unsupported Aura URL path; use /component/<slug>, /skills/<id> or /design-systems/<slug>');
+  }
+  if (AWARD_HOSTS.has(host)) {
+    if (segs[0] === 'sites' && segs.length === 2 && segs[1]) return { kind: 'awwwards_site', value: segs[1], source: 'url' };
+    throw refBad('Awwwards reference URL must be /sites/<slug>; listing URLs are not site references');
+  }
+  throw refBad("unsupported reference URL host '" + host + "'; expected aura.build or awwwards.com");
+}
+
+function parseReference(raw) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') throw refBad('reference must be a string or number');
+  const input = String(raw).trim();
+  if (!input) throw refBad('reference must not be empty');
+  if (input.length > 500) throw refBad('reference is too long (max 500 chars)');
+  let text = input;
+  let prefix = null;
+  const pm = /^(awwwards|aura):(.*)$/i.exec(text);
+  if (pm) {
+    prefix = pm[1].toLowerCase();
+    text = pm[2].trim();
+    if (!text) throw refBad("reference after '" + prefix + ":' must not be empty");
+  }
+  const parsedUrl = parseUrlLike(text);
+  if (parsedUrl) {
+    if (prefix === 'awwwards' && parsedUrl.kind !== 'awwwards_site') throw refBad("awwwards: prefix cannot wrap a non-Awwwards reference");
+    if (prefix === 'aura' && !AURA_KINDS.has(parsedUrl.kind)) throw refBad("aura: prefix cannot wrap an Awwwards URL");
+    return { raw: String(raw), input, ...parsedUrl, prefix, explicitUrl: true };
+  }
+  if (/[\/?#]/.test(text)) throw refBad('reference contains a path but is not a supported aura.build or awwwards.com URL');
+  if (/\s/.test(text)) throw refBad('reference must be one id/slug/URL, not multiple words');
+  if (prefix === 'awwwards') return { raw: String(raw), input, kind: 'awwwards_site', kindHint: 'awwwards_site', value: text, source: 'prefixed', prefix, explicitUrl: false };
+  if (prefix === 'aura') return { raw: String(raw), input, kind: null, kindHint: 'aura', value: text, source: 'prefixed', prefix, explicitUrl: false };
+  return { raw: String(raw), input, kind: null, kindHint: null, value: text, source: 'bare', prefix: null, explicitUrl: false };
+}
+
+function resolveAuraReference(raw, expectedKind, { tool = null } = {}) {
+  if (!AURA_KINDS.has(expectedKind)) throw refBad('unknown Aura reference kind: ' + expectedKind);
+  const surface = tool ? ' for ' + tool : '';
+  const parsed = parseReference(raw);
+  const expectedLabel = KIND_LABELS[expectedKind];
+  if (parsed.kind === 'awwwards_site' || parsed.kindHint === 'awwwards_site') {
+    throw refBad("'" + parsed.input.slice(0, 120) + "' is an Awwwards reference, not a " + expectedLabel + surface + '; pass an Aura id/slug/URL (e.g. 071C579 or https://www.aura.build/component/<slug>) or use aura_award_inspect/aura_design_blueprint for Awwwards slugs');
+  }
+  if (parsed.kind && parsed.kind !== expectedKind) {
+    throw refBad("'" + parsed.input.slice(0, 120) + "' is " + KIND_LABELS[parsed.kind] + ', not ' + expectedLabel + surface + '; pass a matching Aura URL or id/slug');
+  }
+  const value = parsed.value;
+  if (!value) throw refBad(expectedLabel + ' reference must not be empty' + surface);
+  return { kind: expectedKind, value, source: parsed.kind ? parsed.source : parsed.prefix || 'bare', input: parsed.input, raw };
+}
+
+function resolveAwwwardsReference(raw, { tool = null } = {}) {
+  const surface = tool ? ' for ' + tool : '';
+  const parsed = parseReference(raw);
+  if ((parsed.kind && AURA_KINDS.has(parsed.kind)) || parsed.kindHint === 'aura') {
+    throw refBad("'" + parsed.input.slice(0, 120) + "' is an Aura reference, not an Awwwards site slug/URL" + surface + '; use aura_get_component/aura_design_blueprint for Aura references, or pass an awwwards.com/sites/<slug> slug/URL');
+  }
+  const explicitAwwwards = parsed.kind === 'awwwards_site' || parsed.kindHint === 'awwwards_site';
+  if (!explicitAwwwards && looksLikeAuraId(parsed.value)) {
+    throw refBad("'" + parsed.input.slice(0, 120) + "' looks like an Aura component id, not an Awwwards site slug" + surface + '; use aura_get_component or aura_design_blueprint with Aura references (prefix awwwards: only if it is genuinely an Awwwards slug)');
+  }
+  const slug = awardNormalizeSlug(parsed.value);
+  return { kind: 'awwwards_site', slug, value: slug, source: parsed.kind ? parsed.source : parsed.prefix || 'bare', input: parsed.input, raw, explicitUrl: parsed.explicitUrl === true };
+}
+
+async function lookupAuraComponent(parsed, catalog) {
+  if (!catalog || typeof catalog.getItem !== 'function') {
+    return { input: parsed.input, kind: 'aura_component', status: 'unresolved', note: 'catalogue lookup unavailable for Aura reference' };
+  }
+  try {
+    const got = await catalog.getItem('components', parsed.value);
+    const item = got && got.item;
+    if (!item || (item.id === undefined && item.slug === undefined)) {
+      return { input: parsed.input, kind: 'aura_component', status: 'unresolved', note: 'Aura component not found: ' + parsed.value };
+    }
+    if (item.premium === true) {
+      return { input: parsed.input, kind: 'aura_component', status: 'unresolved', note: 'Aura component is Pro (paid); free-only blueprint cannot use it' };
+    }
+    if (item.premium !== false) {
+      return { input: parsed.input, kind: 'aura_component', status: 'unresolved', note: 'Aura component entitlement is unknown; free-only blueprint refused it' };
+    }
+    return {
+      input: parsed.input,
+      kind: 'aura_component',
+      status: 'resolved-catalog',
+      componentId: item.id ?? item.slug,
+      componentSlug: item.slug ?? null,
+      componentTitle: item.title ?? null,
+      pageUrl: typeof item.page_url === 'string' ? item.page_url : null,
+      ...(Array.isArray(item.tags) ? { tags: item.tags.slice(0, 12) } : {}),
+    };
+  } catch (e) {
+    if (e && e.code === 'NOT_FOUND') {
+      return { input: parsed.input, kind: 'aura_component', status: 'unresolved', note: 'Aura component not found: ' + parsed.value };
+    }
+    if (e && e.code === 'BAD_ARGS' && /pro|paid/i.test(String(e.message || ''))) {
+      return { input: parsed.input, kind: 'aura_component', status: 'unresolved', note: 'Aura component is Pro or not free; free-only blueprint refused it' };
+    }
+    throw e;
+  }
+}
+
+async function classifyBlueprintReference(raw, { catalog = null } = {}) {
+  const parsed = parseReference(raw);
+  const explicitAwwwards = parsed.kind === 'awwwards_site' || parsed.kindHint === 'awwwards_site';
+  if (explicitAwwwards) return { input: parsed.input, kind: 'awwwards', slug: awardNormalizeSlug(parsed.value) };
+  if (parsed.kind && parsed.kind !== 'aura_component' && AURA_KINDS.has(parsed.kind)) {
+    return { input: parsed.input, kind: 'aura_component', status: 'unresolved', note: KIND_LABELS[parsed.kind] + ' is not a blueprint reference; use an Aura component id/slug/URL' };
+  }
+  if (parsed.kind === 'aura_component' || parsed.kindHint === 'aura' || looksLikeAuraId(parsed.value)) {
+    return lookupAuraComponent(parsed, catalog);
+  }
+  return { input: parsed.input, kind: 'awwwards', slug: awardNormalizeSlug(parsed.value) };
+}
+
+return { looksLikeAuraId, parseReference, resolveAuraReference, resolveAwwwardsReference, classifyBlueprintReference };
+})();
+
+// ---- awards-guard.mjs ----
+const __aura_m11 = (() => {
+const { awardBad, awardErr, awardUpstream, AWARD_ALLOWED_HOSTS, AWARD_BASE_URL, AWARD_FILTERS, AWARD_FILTER_NAMES, AWARD_TIMEOUT_MS, AWARD_USER_AGENT } = __aura_m8;
+// Module: awards-guard — URL/host/IP/DNS validation, bounded body reads and
+// the guarded HTML fetch shared by static-motion and static audit fallbacks.
+// Depends only on awards-core.
+
 
 // ---- URL safety (SSRF guard) ----
 // Parsed-address classification, not regex matching: WHATWG URL already
@@ -1803,6 +2364,7 @@ function awardDefaultLookup() {
   if (typeof g !== "function") return null;
   try { return g.call(globalThis.process, "node:dns").promises.lookup; } catch { return null; }
 }
+
 function awardValidateAwardPath(pathOrUrl) {
   const s = String(pathOrUrl ?? "");
   if (/^https?:\/\//i.test(s)) {
@@ -1834,12 +2396,129 @@ function awardFilterUrl(filters = {}) {
   }
   return AWARD_BASE_URL + "/websites/";
 }
-function awardSiteUrl(slug) { return AWARD_BASE_URL + "/sites/" + awardNormalizeSlug(slug); }
-function awardThumbnailUrl(thumbPath, size = 880) {
-  const dim = size === 440 ? "440_330" : "880_660";
-  return AWARD_ASSETS_URL + "/awards/media/cache/thumb_" + dim + "/" + String(thumbPath).replace(/^\/+/, "");
+
+// ---- Bounded body reader ----
+// Reads at most maxBytes from a fetch Response without trusting
+// content-length: a streaming read stops as soon as the threshold is
+// crossed, so a missing or lying header cannot balloon memory. Falls back
+// to res.text() (with a size post-check) when the response exposes no byte
+// stream, which keeps plain test doubles working.
+async function awardReadBoundedBody(res, maxBytes, label = "response") {
+  if (!res) throw awardUpstream(label + " has no response body");
+  const len = res.headers && typeof res.headers.get === "function" ? Number(res.headers.get("content-length")) : NaN;
+  if (Number.isFinite(len) && len > maxBytes) throw awardUpstream(label + " exceeds " + maxBytes + " bytes");
+  const body = res.body;
+  if (body && typeof body.getReader === "function") {
+    const reader = body.getReader();
+    const chunks = [];
+    let total = 0;
+    let oversize = false;
+    try {
+      for (;;) {
+        const step = await reader.read();
+        if (!step || step.done) break;
+        const value = step.value;
+        if (value === undefined || value === null) continue;
+        total += typeof value === "string" ? value.length : (value.byteLength || 0);
+        if (total > maxBytes) { oversize = true; throw awardUpstream(label + " exceeds " + maxBytes + " bytes"); }
+        chunks.push(value);
+      }
+    } finally {
+      if (oversize) { try { await reader.cancel(); } catch { /* stream already errored */ } }
+    }
+    const decoder = new TextDecoder("utf-8");
+    let text = "";
+    for (const c of chunks) text += typeof c === "string" ? c : decoder.decode(c, { stream: true });
+    return text + decoder.decode();
+  }
+  const text = await res.text();
+  if (typeof text === "string" && text.length > maxBytes) throw awardUpstream(label + " exceeds " + maxBytes + " bytes");
+  return text || "";
 }
-function awardElementUrl(mediaPath) { return AWARD_ASSETS_URL + "/awards/" + String(mediaPath).replace(/^\/+/, ""); }
+
+// ---- Guarded HTML fetch (shared by static motion + audit static fallback) ----
+// Manual redirects (≤3 hops) with per-hop URL classification and a
+// best-effort DNS guard, one deadline per hop covering the body read, and a
+// streaming bounded read. Returns {ok:true, url, finalUrl, html} or
+// {ok:false, reason, status?}; only a contract violation (empty input)
+// throws.
+async function awardFetchGuardedHtml(rawUrl, { fetchImpl, lookup = null, timeoutMs = AWARD_TIMEOUT_MS, maxBytes = 1500000, allowLocal = false, label = "page" } = {}) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) throw awardErr("BAD_ARGS", "url must be a non-empty string");
+  let target;
+  try { target = awardValidateHttpUrl(rawUrl, { allowLocal }); }
+  catch (e) { return { ok: false, reason: (e && e.message) || String(e) }; }
+  const fetchFn = fetchImpl || globalThis.fetch;
+  if (typeof fetchFn !== "function") return { ok: false, reason: "no fetch available" };
+  const guard = async (u) => {
+    try {
+      const dns = await awardCheckHostResolution(u, { lookup, allowLocal });
+      return dns.blocked ? "host resolves to a blocked address (" + dns.blockedAddresses.join(", ") + ")" : null;
+    } catch { return null; }
+  };
+  const firstBlock = await guard(target);
+  if (firstBlock) return { ok: false, reason: firstBlock };
+  let url = target;
+  for (let hop = 0; hop <= 3; hop++) {
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+    let res = null;
+    try {
+      try {
+        res = await fetchFn(url, { headers: { "user-agent": AWARD_USER_AGENT, accept: "text/html,*/*" }, redirect: "manual", signal: ctrl.signal });
+      } catch (e) {
+        return { ok: false, reason: timedOut ? "timeout fetching " + url : "network error: " + String((e && e.message) || e).slice(0, 120) };
+      }
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers && typeof res.headers.get === "function" ? res.headers.get("location") : null;
+        if (!loc) return { ok: false, reason: "redirect without location for " + url, status: res.status };
+        if (hop === 3) return { ok: false, reason: "too many redirects for " + target };
+        let next;
+        try { next = awardValidateHttpUrl(new URL(loc, url).toString(), { allowLocal }); }
+        catch (e) { return { ok: false, reason: "redirect blocked: " + ((e && e.message) || e), status: res.status }; }
+        const hopBlock = await guard(next);
+        if (hopBlock) return { ok: false, reason: hopBlock, status: res.status };
+        url = next;
+        continue;
+      }
+      if (res.status === 404) return { ok: false, reason: "HTTP 404 for " + url, status: 404 };
+      if (!res.ok) return { ok: false, reason: "HTTP " + res.status + " for " + url, status: res.status };
+      let html;
+      try {
+        html = await awardReadBoundedBody(res, maxBytes, label);
+        res = null;
+      } catch (e) {
+        return { ok: false, reason: timedOut ? "timeout fetching " + url : String((e && e.message) || e).slice(0, 160) };
+      }
+      if (!html || !html.length) return { ok: false, reason: "empty body for " + url, status: 200 };
+      return { ok: true, url: target, finalUrl: url, html };
+    } finally {
+      clearTimeout(timer);
+      if (res && !res.bodyUsed) { try { if (res.body && typeof res.body.cancel === "function") await res.body.cancel(); } catch { /* socket already released */ } }
+    }
+  }
+  return { ok: false, reason: "redirect loop for " + target };
+}
+
+return { awardParseIpv4, awardClassifyIpv4, awardParseIpv6, awardClassifyIpv6, awardClassifyHost, awardIsBlockedHost, awardValidateHttpUrl, awardCheckHostResolution, awardValidateAwardPath, awardFilterUrl, awardReadBoundedBody, awardFetchGuardedHtml };
+})();
+
+// ---- awards-parse.mjs ----
+const __aura_m12 = (() => {
+const { awardNormalizeSlug, awardSiteUrl, awardElementUrl, AWARD_BASE_URL } = __aura_m8;
+// Module: awards-parse — entity helpers and fixture-driven award page parsers
+// (listing, detail, categories, elements, element gallery/page).
+// Depends only on awards-core.
+
+
+// ---- Entity helpers ----
+const AWARD_ENTITIES = { "&quot;": '"', "&amp;": "&", "&#039;": "'", "&#39;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
+function awardDecodeEntities(s) {
+  return String(s ?? "").replace(/&(?:quot|amp|#0?39|lt|gt|nbsp);/g, (e) => AWARD_ENTITIES[e] ?? e);
+}
+function awardStripTags(s) {
+  return awardDecodeEntities(String(s ?? "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
 
 // ---- Parsers (scoped, fixture-driven, resilient to missing fields) ----
 const AWARD_LABELS = { sotd: "Site of the Day", dev: "Developer Award", hm: "Honorable Mention", sotm: "Site of the Month", mobile: "Mobile Excellence", ecom: "E-Commerce Award" };
@@ -2022,6 +2701,17 @@ function awardParseElementPage(html) {
   };
 }
 
+return { awardDecodeEntities, awardStripTags, AWARD_PARSER_VERSION, awardParseListingEx, awardParseListing, awardIsNomineePage, awardParseScore, awardParseDetail, awardParseCategories, awardParseElementsSection, awardParseElementGallery, awardParseElementPage };
+})();
+
+// ---- awards-score.mjs ----
+const __aura_m13 = (() => {
+const { awardSiteUrl, awardThumbnailUrl, awardFreq, awardLuminance } = __aura_m8;
+// Module: awards-score — deterministic local ranking, alias expansion,
+// suggestions, site shaping/ideas, technology families and site comparison.
+// Depends only on awards-core.
+
+
 // ---- Deterministic local ranking (token + prefix + BM25-style idf) ----
 const AWARD_STOP = new Set("a,an,the,for,with,and,or,of,to,in,on,my,new,also,that,this,from,into,plus,vs,top,best,up,site,website,web,design".split(","));
 function awardTokens(q, max = 6) {
@@ -2134,7 +2824,7 @@ function awardCompactSite(s, scoreInfo) {
     tags,
     awards: s.awards || [],
     studio: s.studio || null,
-    previewUrl: s.thumbnailPath ? awardThumbnailUrl(s.thumbnailPath, 880) : (s.ogImage || null),
+    previewUrl: s.thumbnailUrl || (s.thumbnailPath ? awardThumbnailUrl(s.thumbnailPath, 880) : (s.ogImage || null)),
     ...(tryFor ? { try_for: tryFor } : {}),
     ...(scoreInfo ? { relevance: scoreInfo.score, matchReasons: scoreInfo.reasons } : {}),
     evidence: { source: "awwwards", detailPath: s.detailPath || ("/sites/" + s.slug) },
@@ -2169,275 +2859,7 @@ function awardSiteIdeas(detail) {
   return ideas.slice(0, 6);
 }
 
-// ---- Bounded body reader ----
-// Reads at most maxBytes from a fetch Response without trusting
-// content-length: a streaming read stops as soon as the threshold is
-// crossed, so a missing or lying header cannot balloon memory. Falls back
-// to res.text() (with a size post-check) when the response exposes no byte
-// stream, which keeps plain test doubles working.
-async function awardReadBoundedBody(res, maxBytes, label = "response") {
-  if (!res) throw awardUpstream(label + " has no response body");
-  const len = res.headers && typeof res.headers.get === "function" ? Number(res.headers.get("content-length")) : NaN;
-  if (Number.isFinite(len) && len > maxBytes) throw awardUpstream(label + " exceeds " + maxBytes + " bytes");
-  const body = res.body;
-  if (body && typeof body.getReader === "function") {
-    const reader = body.getReader();
-    const chunks = [];
-    let total = 0;
-    let oversize = false;
-    try {
-      for (;;) {
-        const step = await reader.read();
-        if (!step || step.done) break;
-        const value = step.value;
-        if (value === undefined || value === null) continue;
-        total += typeof value === "string" ? value.length : (value.byteLength || 0);
-        if (total > maxBytes) { oversize = true; throw awardUpstream(label + " exceeds " + maxBytes + " bytes"); }
-        chunks.push(value);
-      }
-    } finally {
-      if (oversize) { try { await reader.cancel(); } catch { /* stream already errored */ } }
-    }
-    const decoder = new TextDecoder("utf-8");
-    let text = "";
-    for (const c of chunks) text += typeof c === "string" ? c : decoder.decode(c, { stream: true });
-    return text + decoder.decode();
-  }
-  const text = await res.text();
-  if (typeof text === "string" && text.length > maxBytes) throw awardUpstream(label + " exceeds " + maxBytes + " bytes");
-  return text || "";
-}
-
-// ---- Polite fetch client (1 req/s, bounded, distinct errors) ----
-function createAwardClient({ fetchImpl, timeoutMs = AWARD_TIMEOUT_MS, rateMs = AWARD_RATE_MS, userAgent = AWARD_USER_AGENT } = {}) {
-  const fetchFn = fetchImpl || globalThis.fetch;
-  if (typeof fetchFn !== "function") throw new Error("fetchImpl must be a function");
-  let last = 0;
-  let chain = Promise.resolve();
-  const acquire = () => {
-    const next = chain.then(async () => {
-      const wait = last + rateMs - Date.now();
-      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-      last = Date.now();
-    });
-    chain = next.catch(() => {});
-    return next;
-  };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const isRedirect = (status) => status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
-  async function getAwardHtml(pathOrUrl) {
-    const path = awardValidateAwardPath(pathOrUrl);
-    const startUrl = AWARD_BASE_URL + path;
-    let url = startUrl;
-    let retried = false;   // single retry shared by 5xx and network failures
-    let redirects = 0;     // redirects do not consume the retry budget
-    for (;;) {
-      await acquire();
-      const ctrl = new AbortController();
-      let timedOut = false;
-      // One deadline covers connect AND body read: a stalled stream aborts too.
-      const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
-      let res = null;
-      let outcome = null;
-      try {
-        try {
-          res = await fetchFn(url, { headers: { "user-agent": userAgent, accept: "text/html,*/*" }, redirect: "manual", signal: ctrl.signal });
-        } catch (e) {
-          outcome = { kind: timedOut ? "timeout" : "network", error: e };
-        }
-        if (!outcome) {
-          const status = res.status;
-          if (isRedirect(status)) {
-            const loc = res.headers && typeof res.headers.get === "function" ? res.headers.get("location") : null;
-            redirects += 1;
-            if (!loc) outcome = { kind: "throw", error: awardUpstream("redirect without location for " + url) };
-            else if (redirects > 5) outcome = { kind: "throw", error: awardUpstream("too many redirects fetching " + startUrl) };
-            else {
-              // Per-hop re-validation: fresh SSRF classification + host allow-list.
-              try {
-                const next = awardValidateHttpUrl(new URL(loc, url).toString());
-                const host = new URL(next).hostname.toLowerCase();
-                if (!AWARD_ALLOWED_HOSTS.includes(host)) throw awardUpstream("redirect leaves award hosts: " + host);
-                url = next;
-                outcome = { kind: "redirect" };
-              } catch (e) {
-                outcome = { kind: "throw", error: e && e.code ? e : awardUpstream("bad redirect for " + url) };
-              }
-            }
-          } else if (status === 404) {
-            outcome = { kind: "throw", error: awardNotFound("awwwards page not found: " + url) };
-          } else if (status === 403 || status === 429) {
-            const e = awardUpstream("awwwards is blocking requests (HTTP " + status + " on " + url + "). Try again later; blocks are never retried.");
-            e.blocked = true;
-            e.status = status;
-            outcome = { kind: "throw", error: e };
-          } else if (status >= 500 && status < 600) {
-            outcome = retried
-              ? { kind: "throw", error: awardUpstream("transient awwwards status " + status + " on " + url) }
-              : { kind: "retry" };
-          } else if (!res.ok) {
-            outcome = { kind: "throw", error: awardUpstream("awwwards HTTP " + status + " on " + url) };
-          } else {
-            try {
-              const html = await awardReadBoundedBody(res, AWARD_MAX_BYTES, "awwwards page");
-              outcome = { kind: "html", html };
-              res = null; // body fully consumed — nothing left to drain
-            } catch (e) {
-              outcome = { kind: "throw", error: e && e.code ? e : awardUpstream((timedOut ? "timeout fetching " : "awwwards body read failed for ") + url) };
-            }
-          }
-        }
-      } finally {
-        clearTimeout(timer);
-        if (res && !res.bodyUsed) { try { if (res.body && typeof res.body.cancel === "function") await res.body.cancel(); } catch { /* socket already released */ } }
-      }
-      if (outcome.kind === "html") return { html: outcome.html, finalUrl: url };
-      if (outcome.kind === "redirect") continue;
-      if (timedOut) throw awardUpstream("timeout fetching " + url);
-      if (outcome.kind === "retry") {
-        retried = true;
-        await sleep(400);
-        continue;
-      }
-      if (outcome.kind === "network") {
-        if (!retried) { retried = true; await sleep(300); continue; }
-        throw awardUpstream("network error fetching " + url + ": " + String((outcome.error && outcome.error.message) || outcome.error).slice(0, 200));
-      }
-      throw outcome.error;
-    }
-  }
-  return { getAwardHtml };
-}
-
-// awardStaticSummary: one-line human rendering of a static-motion record.
-// Lives with the data shape (locality); the blueprint handler just maps it.
-function awardStaticSummary(slug, st) {
-  if (!st || st.status !== "static-markup") return null;
-  return slug + ": " + [st.libs.length ? st.libs.join("+") : "vanilla", st.keyframes ? st.keyframes + " keyframes" : null, st.transitions ? st.transitions + " transitions" : null, st.canvases ? st.canvases + " canvas" : null, st.scrollCues.length ? "cues(" + st.scrollCues.slice(0, 4).join(",") + ")" : null].filter(Boolean).join(", ");
-}
-
-// ---- Static motion cues: real markup evidence without a browser ----
-// Fetches a public reference URL (bounded, SSRF-guarded) and scans for
-// animation library scripts, @keyframes, transitions, scroll cues, and
-// media elements. Status is ALWAYS "static-markup" — this is observed page
-// source, never runtime behavior: ScrollTrigger counts, scrub ratios, and
-// easing vocabularies still require a recorded browser study. Failures
-// return {status:"unavailable", reason} instead of throwing (except empty
-// input, which is a contract violation → BAD_ARGS).
-const AWARD_STATIC_LIBS = [
-  { lib: "gsap", res: [/gsap(\.min)?\.js/i, /scrolltrigger/i, /gsap\./i] },
-  { lib: "lenis", res: [/lenis/i] },
-  { lib: "locomotive", res: [/locomotive/i] },
-  { lib: "swiper", res: [/swiper/i] },
-  { lib: "framer", res: [/framer/i] },
-  { lib: "lottie", res: [/lottie/i, /dotlottie/i] },
-  { lib: "three", res: [/three(\.min)?\.js/i, /three\./i] },
-  { lib: "pixi", res: [/pixi/i] },
-  { lib: "aos", res: [/aos(\.min)?\.js/i, /data-aos/i] },
-  { lib: "barba", res: [/barba/i] },
-];
-const AWARD_STATIC_CUES = ["data-aos", "data-scroll", "scrolltrigger", "sticky", "parallax", "marquee", "reveal", "loader", "preloader"];
-// ---- Guarded HTML fetch (shared by static motion + audit static fallback) ----
-// Manual redirects (≤3 hops) with per-hop URL classification and a
-// best-effort DNS guard, one deadline per hop covering the body read, and a
-// streaming bounded read. Returns {ok:true, url, finalUrl, html} or
-// {ok:false, reason, status?}; only a contract violation (empty input)
-// throws.
-async function awardFetchGuardedHtml(rawUrl, { fetchImpl, lookup = null, timeoutMs = AWARD_TIMEOUT_MS, maxBytes = 1500000, allowLocal = false, label = "page" } = {}) {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) throw awardErr("BAD_ARGS", "url must be a non-empty string");
-  let target;
-  try { target = awardValidateHttpUrl(rawUrl, { allowLocal }); }
-  catch (e) { return { ok: false, reason: (e && e.message) || String(e) }; }
-  const fetchFn = fetchImpl || globalThis.fetch;
-  if (typeof fetchFn !== "function") return { ok: false, reason: "no fetch available" };
-  const guard = async (u) => {
-    try {
-      const dns = await awardCheckHostResolution(u, { lookup, allowLocal });
-      return dns.blocked ? "host resolves to a blocked address (" + dns.blockedAddresses.join(", ") + ")" : null;
-    } catch { return null; }
-  };
-  const firstBlock = await guard(target);
-  if (firstBlock) return { ok: false, reason: firstBlock };
-  let url = target;
-  for (let hop = 0; hop <= 3; hop++) {
-    const ctrl = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
-    let res = null;
-    try {
-      try {
-        res = await fetchFn(url, { headers: { "user-agent": AWARD_USER_AGENT, accept: "text/html,*/*" }, redirect: "manual", signal: ctrl.signal });
-      } catch (e) {
-        return { ok: false, reason: timedOut ? "timeout fetching " + url : "network error: " + String((e && e.message) || e).slice(0, 120) };
-      }
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers && typeof res.headers.get === "function" ? res.headers.get("location") : null;
-        if (!loc) return { ok: false, reason: "redirect without location for " + url, status: res.status };
-        if (hop === 3) return { ok: false, reason: "too many redirects for " + target };
-        let next;
-        try { next = awardValidateHttpUrl(new URL(loc, url).toString(), { allowLocal }); }
-        catch (e) { return { ok: false, reason: "redirect blocked: " + ((e && e.message) || e), status: res.status }; }
-        const hopBlock = await guard(next);
-        if (hopBlock) return { ok: false, reason: hopBlock, status: res.status };
-        url = next;
-        continue;
-      }
-      if (res.status === 404) return { ok: false, reason: "HTTP 404 for " + url, status: 404 };
-      if (!res.ok) return { ok: false, reason: "HTTP " + res.status + " for " + url, status: res.status };
-      let html;
-      try {
-        html = await awardReadBoundedBody(res, maxBytes, label);
-        res = null;
-      } catch (e) {
-        return { ok: false, reason: timedOut ? "timeout fetching " + url : String((e && e.message) || e).slice(0, 160) };
-      }
-      if (!html || !html.length) return { ok: false, reason: "empty body for " + url, status: 200 };
-      return { ok: true, url: target, finalUrl: url, html };
-    } finally {
-      clearTimeout(timer);
-      if (res && !res.bodyUsed) { try { if (res.body && typeof res.body.cancel === "function") await res.body.cancel(); } catch { /* socket already released */ } }
-    }
-  }
-  return { ok: false, reason: "redirect loop for " + target };
-}
-async function awardStaticMotion(rawUrl, { fetchImpl, lookup = null, timeoutMs = AWARD_TIMEOUT_MS, maxBytes = 1500000, allowLocal = false } = {}) {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) throw awardErr("BAD_ARGS", "url must be a non-empty string");
-  const fail = (reason) => ({ status: "unavailable", url: String(rawUrl).slice(0, 200), reason: String(reason).slice(0, 200) });
-  const got = await awardFetchGuardedHtml(rawUrl, { fetchImpl, lookup, timeoutMs, maxBytes, allowLocal, label: "static page" });
-  if (!got.ok) return fail(got.reason);
-  const html = got.html;
-  const src = html.slice(0, maxBytes);
-  const count = (re) => Math.min(999, (src.match(re) || []).length);
-  const libs = AWARD_STATIC_LIBS.filter(({ res }) => res.some((re) => re.test(src))).map(({ lib }) => lib);
-  return {
-    status: "static-markup", url: got.url,
-    libs, keyframes: count(/@keyframes\s/gi), animations: count(/animation\s*:/gi), transitions: count(/transition\s*:/gi),
-    canvases: count(/<canvas/gi), videos: count(/<video/gi),
-    scrollCues: AWARD_STATIC_CUES.filter((c) => src.toLowerCase().includes(c)),
-    reducedMotion: /prefers-reduced-motion/i.test(src),
-    bytes: src.length,
-    evidence: "static page markup (not runtime observation): record a browser study for trigger counts and easing vocab",
-    fetchedAt: new Date().toISOString(),
-  };
-}
-
-// ---- Design-brief builder (pure): observed facts vs patterns vs proposals ----
-const AWARD_BLUEPRINT_VERSION = 1;
-function awardFreq(rows) {
-  const by = new Map();
-  for (const r of rows) for (const v of new Set((r.values || []).map((x) => String(x).toLowerCase()).filter(Boolean))) {
-    if (!by.has(v)) by.set(v, new Set());
-    by.get(v).add(r.slug);
-  }
-  return [...by].map(([value, slugs]) => ({ value, frequency: slugs.size, sourceSlugs: [...slugs].sort() }))
-    .sort((a, b) => (b.frequency - a.frequency) || a.value.localeCompare(b.value));
-}
-function awardLuminance(hex) {
-  try {
-    const ch = hex.slice(1).match(/.{2}/g).map((p) => parseInt(p, 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)));
-    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
-  } catch { return 0.5; }
-}
+// ---- Technology families + comparison ----
 // Technology families for compare: "WebGL" and "Three.js" are the same stack
 // choice spelled differently. Canonicalization applies ONLY to the family
 // overlap signal — per-site raw values stay verbatim.
@@ -2495,8 +2917,200 @@ function awardCompareSites(entries) {
   }));
   return { per, sharedTech, sharedTechFamilies, sharedElements: elements.filter((t) => t.frequency >= 2), sharedElementKeywords: elemKeywords.filter((t) => t.frequency >= 2), sharedPalette: palette.filter((t) => t.frequency >= 2), sharedBands: bands, directionHints: direction };
 }
-function awardBuildBlueprint({ goal, refs, details, auraMatches, structureNotes, motionNotes, motionRecorded = false, constraints = [], technology = null, visualDirection = null, responsive = null, requestedPalette = [], gaps: extraGaps = [] }) {
+
+return { awardTokens, awardThemeHint, awardExpandToken, awardStemLite, awardScoreSites, awardSuggestQueries, awardCompactSite, awardFullSite, awardSiteIdeas, awardTechFamily, awardCompareSites };
+})();
+
+// ---- awards-client.mjs ----
+const __aura_m14 = (() => {
+const { awardErr, awardNotFound, awardUpstream, AWARD_ALLOWED_HOSTS, AWARD_BASE_URL, AWARD_MAX_BYTES, AWARD_RATE_MS, AWARD_TIMEOUT_MS, AWARD_USER_AGENT } = __aura_m8;
+const { awardFetchGuardedHtml, awardReadBoundedBody, awardValidateAwardPath, awardValidateHttpUrl } = __aura_m11;
+// Module: awards-client — polite rate-limited award fetch client, static
+// summary rendering and bounded static-markup motion scan.
+// Depends on awards-core and awards-guard.
+
+
+
+// ---- Polite fetch client (1 req/s, bounded, distinct errors) ----
+function createAwardClient({ fetchImpl, timeoutMs = AWARD_TIMEOUT_MS, rateMs = AWARD_RATE_MS, userAgent = AWARD_USER_AGENT } = {}) {
+  const fetchFn = fetchImpl || globalThis.fetch;
+  if (typeof fetchFn !== "function") throw new Error("fetchImpl must be a function");
+  let last = 0;
+  let chain = Promise.resolve();
+  const acquire = () => {
+    const next = chain.then(async () => {
+      const wait = last + rateMs - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      last = Date.now();
+    });
+    chain = next.catch(() => {});
+    return next;
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isRedirect = (status) => status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+  async function fetchAwardText(pathOrUrl, accept) {
+    const path = awardValidateAwardPath(pathOrUrl);
+    const startUrl = AWARD_BASE_URL + path;
+    let url = startUrl;
+    let retried = false;   // single retry shared by 5xx and network failures
+    let redirects = 0;     // redirects do not consume the retry budget
+    for (;;) {
+      await acquire();
+      const ctrl = new AbortController();
+      let timedOut = false;
+      // One deadline covers connect AND body read: a stalled stream aborts too.
+      const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+      let res = null;
+      let outcome = null;
+      try {
+        try {
+          res = await fetchFn(url, { headers: { "user-agent": userAgent, accept }, redirect: "manual", signal: ctrl.signal });
+        } catch (e) {
+          outcome = { kind: timedOut ? "timeout" : "network", error: e };
+        }
+        if (!outcome) {
+          const status = res.status;
+          if (isRedirect(status)) {
+            const loc = res.headers && typeof res.headers.get === "function" ? res.headers.get("location") : null;
+            redirects += 1;
+            if (!loc) outcome = { kind: "throw", error: awardUpstream("redirect without location for " + url) };
+            else if (redirects > 5) outcome = { kind: "throw", error: awardUpstream("too many redirects fetching " + startUrl) };
+            else {
+              // Per-hop re-validation: fresh SSRF classification + host allow-list.
+              try {
+                const next = awardValidateHttpUrl(new URL(loc, url).toString());
+                const host = new URL(next).hostname.toLowerCase();
+                if (!AWARD_ALLOWED_HOSTS.includes(host)) throw awardUpstream("redirect leaves award hosts: " + host);
+                url = next;
+                outcome = { kind: "redirect" };
+              } catch (e) {
+                outcome = { kind: "throw", error: e && e.code ? e : awardUpstream("bad redirect for " + url) };
+              }
+            }
+          } else if (status === 404) {
+            outcome = { kind: "throw", error: awardNotFound("awwwards page not found: " + url) };
+          } else if (status === 403 || status === 429) {
+            const e = awardUpstream("awwwards is blocking requests (HTTP " + status + " on " + url + "). Try again later; blocks are never retried.");
+            e.blocked = true;
+            e.status = status;
+            outcome = { kind: "throw", error: e };
+          } else if (status >= 500 && status < 600) {
+            outcome = retried
+              ? { kind: "throw", error: awardUpstream("transient awwwards status " + status + " on " + url) }
+              : { kind: "retry" };
+          } else if (!res.ok) {
+            outcome = { kind: "throw", error: awardUpstream("awwwards HTTP " + status + " on " + url) };
+          } else {
+            try {
+              const html = await awardReadBoundedBody(res, AWARD_MAX_BYTES, "awwwards page");
+              outcome = { kind: "html", html };
+              res = null; // body fully consumed — nothing left to drain
+            } catch (e) {
+              outcome = { kind: "throw", error: e && e.code ? e : awardUpstream((timedOut ? "timeout fetching " : "awwwards body read failed for ") + url) };
+            }
+          }
+        }
+      } finally {
+        clearTimeout(timer);
+        if (res && !res.bodyUsed) { try { if (res.body && typeof res.body.cancel === "function") await res.body.cancel(); } catch { /* socket already released */ } }
+      }
+      if (outcome.kind === "html") return { text: outcome.html, finalUrl: url };
+      if (outcome.kind === "redirect") continue;
+      if (timedOut) throw awardUpstream("timeout fetching " + url);
+      if (outcome.kind === "retry") {
+        retried = true;
+        await sleep(400);
+        continue;
+      }
+      if (outcome.kind === "network") {
+        if (!retried) { retried = true; await sleep(300); continue; }
+        throw awardUpstream("network error fetching " + url + ": " + String((outcome.error && outcome.error.message) || outcome.error).slice(0, 200));
+      }
+      throw outcome.error;
+    }
+  }
+  return {
+    getAwardHtml: async (pathOrUrl) => {
+      const got = await fetchAwardText(pathOrUrl, "text/html,*/*");
+      return { html: got.text, finalUrl: got.finalUrl };
+    },
+    getAwardJson: async (pathOrUrl) => {
+      const got = await fetchAwardText(pathOrUrl, "application/json,*/*");
+      let json;
+      try { json = JSON.parse(got.text); }
+      catch { throw awardUpstream("awwwards returned invalid JSON for " + String(pathOrUrl).slice(0, 120)); }
+      return { json, finalUrl: got.finalUrl };
+    },
+  };
+}
+
+// awardStaticSummary: one-line human rendering of a static-motion record.
+// Lives with the data shape (locality); the blueprint handler just maps it.
+function awardStaticSummary(slug, st) {
+  if (!st || st.status !== "static-markup") return null;
+  return slug + ": " + [st.libs.length ? st.libs.join("+") : "vanilla", st.keyframes ? st.keyframes + " keyframes" : null, st.transitions ? st.transitions + " transitions" : null, st.canvases ? st.canvases + " canvas" : null, st.scrollCues.length ? "cues(" + st.scrollCues.slice(0, 4).join(",") + ")" : null].filter(Boolean).join(", ");
+}
+
+// ---- Static motion cues: real markup evidence without a browser ----
+// Fetches a public reference URL (bounded, SSRF-guarded) and scans for
+// animation library scripts, @keyframes, transitions, scroll cues, and
+// media elements. Status is ALWAYS "static-markup" — this is observed page
+// source, never runtime behavior: ScrollTrigger counts, scrub ratios, and
+// easing vocabularies still require a recorded browser study. Failures
+// return {status:"unavailable", reason} instead of throwing (except empty
+// input, which is a contract violation → BAD_ARGS).
+const AWARD_STATIC_LIBS = [
+  { lib: "gsap", res: [/gsap(\.min)?\.js/i, /scrolltrigger/i, /gsap\./i] },
+  { lib: "lenis", res: [/lenis/i] },
+  { lib: "locomotive", res: [/locomotive/i] },
+  { lib: "swiper", res: [/swiper/i] },
+  { lib: "framer", res: [/framer/i] },
+  { lib: "lottie", res: [/lottie/i, /dotlottie/i] },
+  { lib: "three", res: [/three(\.min)?\.js/i, /three\./i] },
+  { lib: "pixi", res: [/pixi/i] },
+  { lib: "aos", res: [/aos(\.min)?\.js/i, /data-aos/i] },
+  { lib: "barba", res: [/barba/i] },
+];
+const AWARD_STATIC_CUES = ["data-aos", "data-scroll", "scrolltrigger", "sticky", "parallax", "marquee", "reveal", "loader", "preloader"];
+
+async function awardStaticMotion(rawUrl, { fetchImpl, lookup = null, timeoutMs = AWARD_TIMEOUT_MS, maxBytes = 1500000, allowLocal = false } = {}) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) throw awardErr("BAD_ARGS", "url must be a non-empty string");
+  const fail = (reason) => ({ status: "unavailable", url: String(rawUrl).slice(0, 200), reason: String(reason).slice(0, 200) });
+  const got = await awardFetchGuardedHtml(rawUrl, { fetchImpl, lookup, timeoutMs, maxBytes, allowLocal, label: "static page" });
+  if (!got.ok) return fail(got.reason);
+  const html = got.html;
+  const src = html.slice(0, maxBytes);
+  const count = (re) => Math.min(999, (src.match(re) || []).length);
+  const libs = AWARD_STATIC_LIBS.filter(({ res }) => res.some((re) => re.test(src))).map(({ lib }) => lib);
+  return {
+    status: "static-markup", url: got.url,
+    libs, keyframes: count(/@keyframes\s/gi), animations: count(/animation\s*:/gi), transitions: count(/transition\s*:/gi),
+    canvases: count(/<canvas/gi), videos: count(/<video/gi),
+    scrollCues: AWARD_STATIC_CUES.filter((c) => src.toLowerCase().includes(c)),
+    reducedMotion: /prefers-reduced-motion/i.test(src),
+    bytes: src.length,
+    evidence: "static page markup (not runtime observation): record a browser study for trigger counts and easing vocab",
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+return { createAwardClient, awardStaticSummary, awardStaticMotion };
+})();
+
+// ---- awards-blueprint.mjs ----
+const __aura_m15 = (() => {
+const { awardBad, awardFreq, awardLuminance, AWARD_SECTIONS } = __aura_m8;
+// Module: awards-blueprint — pure design-brief builder (Markdown + versioned
+// JSON spec) from observed reference evidence and catalogue matches.
+// Depends only on awards-core.
+
+
+// ---- Design-brief builder (pure): observed facts vs patterns vs proposals ----
+const AWARD_BLUEPRINT_VERSION = 2;
+
+function awardBuildBlueprint({ goal, refs, details, auraMatches, referenceReport = null, structureNotes, motionNotes, motionRecorded = false, constraints = [], technology = null, visualDirection = null, responsive = null, requestedPalette = [], gaps: extraGaps = [] }) {
   if (!goal || !String(goal).trim()) throw awardBad("goal is required");
+  const report = Array.isArray(referenceReport) ? referenceReport : null;
   const usable = (details || []).filter((d) => d && d.detail);
   const threshold = usable.length === 2 ? 2 : usable.length >= 3 ? Math.ceil(usable.length / 2) : Infinity;
   const tech = awardFreq(usable.map((d) => ({ slug: d.slug, values: d.detail.technologies || [] })));
@@ -2506,9 +3120,11 @@ function awardBuildBlueprint({ goal, refs, details, auraMatches, structureNotes,
   const shared = tagged.filter((s) => s.frequency >= threshold).sort((a, b) => (b.frequency - a.frequency) || a.value.localeCompare(b.value));
   const outliers = usable.length >= 2 ? tagged.filter((s) => s.frequency === 1).sort((a, b) => a.value.localeCompare(b.value)).slice(0, 12) : [];
   const gaps = [];
-  for (const r of (refs || [])) {
-    const hit = usable.find((d) => d.slug === r);
-    if (!hit) gaps.push(r + ": reference detail unavailable (upstream fetch failed or slug unknown)");
+  if (!report) {
+    for (const r of (refs || [])) {
+      const hit = usable.find((d) => d.slug === r);
+      if (!hit) gaps.push(r + ": reference detail unavailable (upstream fetch failed or slug unknown)");
+    }
   }
   for (const g of (extraGaps || [])) if (!gaps.includes(g)) gaps.push(g);
   if (!usable.length) gaps.push("no reference details available; brief is goal-only and low confidence");
@@ -2522,9 +3138,24 @@ function awardBuildBlueprint({ goal, refs, details, auraMatches, structureNotes,
   if (responsive) lines.push("_Responsive:_ " + responsive);
   lines.push("");
   lines.push("## References (evidence)");
-  for (const d of (details || [])) {
-    const t = d.detail;
-    lines.push("- `" + d.slug + "` — " + ((t && t.title) || d.slug) + " — " + ((t && t.sourceUrl) || awardSiteUrl(d.slug)) + (t ? "" : " (detail unavailable)"));
+  if (report) {
+    for (const r of report) {
+      if (r.kind === "aura_component") {
+        const ok = r.status === "resolved-catalog";
+        const url = r.pageUrl || r.sourceUrl || null;
+        lines.push("- " + (ok ? "Aura component `" + r.componentId + "` — " + (r.componentTitle || r.componentId) : "`" + r.input + "` — unresolved Aura reference") + (ok && url ? " — " + url : "") + (ok ? "" : (r.note ? " (" + r.note + ")" : "")));
+      } else {
+        const d = (details || []).find((x) => x.slug === r.slug);
+        const t = d && d.detail;
+        const url = r.sourceUrl || (t && t.sourceUrl) || null;
+        lines.push("- `" + r.slug + "` — " + ((t && t.title) || r.slug) + (url ? " — " + url : "") + (t ? "" : " (detail " + (r.status === "cached-summary" ? "cached summary" : "unavailable") + ")"));
+      }
+    }
+  } else {
+    for (const d of (details || [])) {
+      const t = d.detail;
+      lines.push("- `" + d.slug + "` — " + ((t && t.title) || d.slug) + ((t && t.sourceUrl) ? " — " + t.sourceUrl : "") + (t ? "" : " (detail unavailable)"));
+    }
   }
   lines.push("");
   lines.push("## Direction");
@@ -2598,19 +3229,29 @@ function awardBuildBlueprint({ goal, refs, details, auraMatches, structureNotes,
   const why = [];
   let points = Math.min(usable.length, 3);
   why.push(usable.length + " usable ref" + (usable.length === 1 ? "" : "s"));
-  const sectionHits = matches.filter((m) => m.section !== "tokens" && !m.editorial).length;
+  const sectionHits = matches.filter((m) => m.section !== "tokens" && !m.editorial && !m.explicitReference).length;
   if (sectionHits >= 4) { points++; why.push(sectionHits + " catalogue sections matched"); }
   if (motionRecorded) { points++; why.push("recorded motion evidence"); }
   if (structureNotes && structureNotes.includes("(live-dom)")) { points++; why.push("measured structure"); }
   if (usable.length >= 2 && usable.every((d) => (d.detail.technologies || []).length && !d.detail.technologiesInferred)) { points++; why.push("fully-parsed technologies (not inferred)"); }
   const confidence = points <= 1 ? "low" : points <= 3 ? "low-medium" : points === 4 ? "medium" : "high";
-  const spec = {
-    version: AWARD_BLUEPRINT_VERSION, goal,
-    refs: (refs || []).map((slug) => {
+  const specRefs = report
+    ? report.map((r) => {
+      if (r.kind === "aura_component") {
+        return { kind: "aura_component", input: r.input, componentId: r.componentId ?? null, title: r.componentTitle ?? null, pageUrl: r.pageUrl ?? r.sourceUrl ?? null, status: r.status, motionStatic: "none" };
+      }
+      const hit = (details || []).find((d) => d.slug === r.slug);
+      const st = hit && hit.motion_static ? hit.motion_static.status : "none";
+      return { kind: "awwwards", slug: r.slug, sourceUrl: r.sourceUrl ?? null, status: r.status, motionStatic: st };
+    })
+    : (refs || []).map((slug) => {
       const hit = (details || []).find((d) => d.slug === slug);
       const st = hit && hit.motion_static ? hit.motion_static.status : "none";
-      return { slug, sourceUrl: awardSiteUrl(slug), motionStatic: st };
-    }),
+      return { slug, sourceUrl: (hit && hit.detail && hit.detail.sourceUrl) || null, motionStatic: st };
+    });
+  const spec = {
+    version: AWARD_BLUEPRINT_VERSION, goal,
+    refs: specRefs,
     sharedPatterns: shared, outliers: outliers.slice(0, 12), palette,
     requestedPalette: requestedPalette.map((c) => ({ value: c, status: "proposed" })),
     tokens_css: requestedPalette.length ? (":root{--aw-ground:" + tokenGround + ";--aw-ink:" + tokenInk + ";" + tokenAccents.map((c, i) => "--aw-accent-" + (i + 1) + ":" + c).join(";") + ";}") : "",
@@ -2622,11 +3263,47 @@ function awardBuildBlueprint({ goal, refs, details, auraMatches, structureNotes,
   return { markdown: lines.join("\n"), spec };
 }
 
+return { AWARD_BLUEPRINT_VERSION, awardBuildBlueprint };
+})();
+
+// ---- awards.mjs ----
+const __aura_m16 = (() => {
+const { AWARD_ALLOWED_HOSTS, AWARD_ASSETS_URL, AWARD_BASE_URL, AWARD_FILTERS, AWARD_FILTER_NAMES, AWARD_MAX_BYTES, AWARD_RATE_MS, AWARD_SCHEMA_VERSION, AWARD_SECTIONS, AWARD_TIMEOUT_MS, AWARD_USER_AGENT, awardElementUrl, awardErr, awardNormalizeSlug, awardSiteUrl, awardThumbnailUrl, awardWatchTargetSlug } = __aura_m8;
+const { awardCheckHostResolution, awardClassifyHost, awardClassifyIpv4, awardClassifyIpv6, awardFetchGuardedHtml, awardFilterUrl, awardIsBlockedHost, awardParseIpv4, awardParseIpv6, awardReadBoundedBody, awardValidateAwardPath, awardValidateHttpUrl } = __aura_m11;
+const { AWARD_PARSER_VERSION, awardDecodeEntities, awardIsNomineePage, awardParseCategories, awardParseDetail, awardParseElementGallery, awardParseElementPage, awardParseElementsSection, awardParseListing, awardParseListingEx, awardParseScore, awardStripTags } = __aura_m12;
+const { awardCompareSites, awardCompactSite, awardExpandToken, awardFullSite, awardScoreSites, awardSiteIdeas, awardStemLite, awardSuggestQueries, awardTechFamily, awardThemeHint, awardTokens } = __aura_m13;
+const { awardStaticMotion, awardStaticSummary, createAwardClient } = __aura_m14;
+const { AWARD_BLUEPRINT_VERSION, awardBuildBlueprint } = __aura_m15;
+// Module: awards — stable re-export facade over the six award seams
+// (core, guard, parse, score, client, blueprint). Callers and tests keep
+// importing from here; behavior lives in the seam modules.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+return { AWARD_ALLOWED_HOSTS, AWARD_ASSETS_URL, AWARD_BASE_URL, AWARD_FILTERS, AWARD_FILTER_NAMES, AWARD_MAX_BYTES, AWARD_RATE_MS, AWARD_SCHEMA_VERSION, AWARD_SECTIONS, AWARD_TIMEOUT_MS, AWARD_USER_AGENT, awardElementUrl, awardErr, awardNormalizeSlug, awardSiteUrl, awardThumbnailUrl, awardWatchTargetSlug, awardCheckHostResolution, awardClassifyHost, awardClassifyIpv4, awardClassifyIpv6, awardFetchGuardedHtml, awardFilterUrl, awardIsBlockedHost, awardParseIpv4, awardParseIpv6, awardReadBoundedBody, awardValidateAwardPath, awardValidateHttpUrl, AWARD_PARSER_VERSION, awardDecodeEntities, awardIsNomineePage, awardParseCategories, awardParseDetail, awardParseElementGallery, awardParseElementPage, awardParseElementsSection, awardParseListing, awardParseListingEx, awardParseScore, awardStripTags, awardCompareSites, awardCompactSite, awardExpandToken, awardFullSite, awardScoreSites, awardSiteIdeas, awardStemLite, awardSuggestQueries, awardTechFamily, awardThemeHint, awardTokens, awardStaticMotion, awardStaticSummary, createAwardClient, AWARD_BLUEPRINT_VERSION, awardBuildBlueprint };
+})();
+
 // ---- awards-index.mjs ----
+const __aura_m17 = (() => {
+const { awardErr, awardNormalizeSlug, awardWatchTargetSlug, awardParseCategories, awardParseListingEx, AWARD_PARSER_VERSION, AWARD_FILTERS } = __aura_m16;
+const { awardIsBlockedError, awardSyncAnnual, awardAnnualNewWinners } = __aura_m9;
 // Module: awards-index — persistent local award-reference store.
 // File-based JSON (no sqlite dep): atomic writes, versioned schema,
 // corrupt recovery, stale-lock single-writer, resume checkpoints, bounded
 // growth, winner baselines, watches, motion records. No auto-crawl on boot.
+
+
 
 const AWARD_INDEX_VERSION = 1;
 const AWARD_INDEX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -2634,7 +3311,109 @@ const AWARD_LOCK_STALE_MS = 30 * 60 * 1000;
 const AWARD_MAX_SITES = 5000;
 const AWARD_MAX_ELEMENTS = 5000;
 const AWARD_MAX_MOTION = 200;
-const AWARD_FILES = ["sites.json", "elements.json", "taxonomy.json", "motion.json", "meta.json"];
+const AWARD_MAX_DETAILS = 5000;
+const AWARD_LIST_LIMIT = 200;
+const AWARD_MOTION_LIMIT_MAX = 25;
+const AWARD_MOTION_LIMIT_DEFAULT = 5;
+const AWARD_WATCH_MAX = 50;
+const AWARD_FILES = ["sites.json", "elements.json", "taxonomy.json", "motion.json", "details.json", "meta.json"];
+
+function awardListLimit(limit, fallback = 50) {
+  const n = Number(limit);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(1, Math.min(Math.floor(n), AWARD_LIST_LIMIT));
+}
+function awardMotionLimit(limit, fallback = AWARD_MOTION_LIMIT_DEFAULT) {
+  const n = Number(limit);
+  if (!Number.isFinite(n) || n === 0) return fallback;
+  return Math.max(1, Math.min(Math.floor(n), AWARD_MOTION_LIMIT_MAX));
+}
+function awardCleanTaxonomy(tax) {
+  const colors = Array.isArray(tax && tax.colors) ? [...new Set(tax.colors.map(String))].slice(0, 100) : [];
+  const filters = Array.isArray(tax && tax.filters) ? [...new Set(tax.filters.map(String))].slice(0, 400) : [];
+  return { colors, filters };
+}
+function awardFilterMotion(items, { library, easing, scrollModel } = {}) {
+  let found = items || [];
+  if (library) found = found.filter((m) => JSON.stringify(m).toLowerCase().includes(String(library).toLowerCase()));
+  if (easing) found = found.filter((m) => JSON.stringify(m.easingVocab || m.easings || []).toLowerCase().includes(String(easing).toLowerCase()));
+  if (scrollModel) found = found.filter((m) => String((m.stack && m.stack.scrollModel) || m.scrollModel || "").toLowerCase() === String(scrollModel).toLowerCase());
+  return found;
+}
+function awardSearchMotionRows(stored, filters, limit) {
+  const items = awardFilterMotion(stored, filters);
+  return { total: items.length, items: items.slice(0, awardMotionLimit(limit)), empty: (stored || []).length === 0 };
+}
+function awardEmptySites(now) { return { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items: [] }; }
+function awardEmptyElements(now) { return { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items: [] }; }
+function awardEmptyTax(now) { return { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), colors: [], filters: [] }; }
+function awardEmptyMotion(now) { return { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items: [] }; }
+function awardEmptyDetails(now) { return { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items: [] }; }
+function awardEmptyMeta(now) { return { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), indexStatus: null, progress: [], baselines: {}, watches: [], crawl: null }; }
+function awardBoundDetail(detail) {
+  const picked = awardPickDetail(detail);
+  return picked || null;
+}
+function awardPickDetail(detail) {
+  if (!detail || typeof detail !== "object") return null;
+  const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
+  const list = (v, max, pick) => (Array.isArray(v) ? v.slice(0, max).map(pick).filter(Boolean) : []);
+  const picked = {
+    slug: text(detail.slug, 120),
+    title: text(detail.title, 200),
+    description: text(detail.description, 2000),
+    palette: list(detail.palette, 24, (x) => (typeof x === "string" ? x.slice(0, 16) : null)),
+    technologies: list(detail.technologies, 24, (x) => (typeof x === "string" ? x.slice(0, 80) : null)),
+    elements: list(detail.elements, 40, (x) => (typeof x === "string" ? x.slice(0, 120) : null)),
+    awards: Array.isArray(detail.awards) ? detail.awards.slice(0, 20).map((a) => ({ title: text(a && a.title, 80), date: text(a && a.date, 40) })).filter((a) => a.title) : [],
+    nominee: detail.nominee === true,
+    score: typeof detail.score === "number" && Number.isFinite(detail.score) ? detail.score : null,
+    ogImage: text(detail.ogImage, 500),
+    liveUrl: text(detail.liveUrl, 500),
+    source: "awwwards",
+    sourceUrl: text(detail.sourceUrl, 200),
+    retrievedAt: text(detail.retrievedAt, 40),
+    ...(detail.technologiesInferred === true ? { technologiesInferred: true, technologyEvidence: text(detail.technologyEvidence, 200) } : {}),
+  };
+  return picked.slug || picked.title ? picked : null;
+}
+function awardSiteMap(items) {
+  const map = new Map();
+  for (const s of (items || [])) if (s && s.slug) map.set(String(s.slug).toLowerCase(), s);
+  return map;
+}
+function awardMergeSites(currentItems, sites) {
+  const map = awardSiteMap(currentItems);
+  let added = 0, updated = 0;
+  for (const s of (sites || [])) {
+    if (!s || !s.slug) continue;
+    const k = String(s.slug).toLowerCase();
+    if (map.has(k)) { map.set(k, { ...map.get(k), ...s }); updated++; }
+    else { map.set(k, s); added++; }
+  }
+  let items = [...map.values()];
+  if (items.length > AWARD_MAX_SITES) items = items.slice(items.length - AWARD_MAX_SITES);
+  return { items, added, updated, total: items.length };
+}
+function awardMergeElements(currentItems, incoming) {
+  const map = new Map();
+  for (const e of (currentItems || [])) if (e && e.slug) map.set(String(e.slug), e);
+  let added = 0;
+  for (const e of (incoming || [])) {
+    if (!e || !e.slug) continue;
+    const k = String(e.slug);
+    if (!map.has(k)) added++;
+    map.set(k, e);
+  }
+  let items = [...map.values()];
+  if (items.length > AWARD_MAX_ELEMENTS) items = items.slice(items.length - AWARD_MAX_ELEMENTS);
+  return { items, added, total: items.length };
+}
+function awardRecordMotionRows(currentItems, study, iso) {
+  const items = (currentItems || []).filter((m) => m.url !== study.url);
+  items.unshift({ ...study, storedAt: iso });
+  return items.slice(0, AWARD_MAX_MOTION);
+}
 
 function awardIdxBuiltins() {
   const g = globalThis.process && globalThis.process.getBuiltinModule ? globalThis.process.getBuiltinModule : null;
@@ -2664,6 +3443,237 @@ function awardIdxBad(m) { return awardErr("BAD_ARGS", m); }
 // at match time so legacy entries keep working.
 function awardUrlWatchTarget(pattern) {
   try { return awardWatchTargetSlug(pattern); } catch { return String(pattern || "").trim().toLowerCase(); }
+}
+function awardNewWatch({ kind, pattern, award } = {}, watches, iso) {
+  if (!["studio", "tag", "url"].includes(kind)) throw awardIdxBad("watch kind must be studio|tag|url");
+  if (typeof pattern !== "string" || !pattern.trim() || pattern.length > 120) throw awardIdxBad("watch pattern must be 1-120 chars");
+  const clean = pattern.trim().toLowerCase();
+  const stored = kind === "url" ? awardWatchTargetSlug(pattern) : clean;
+  if (kind === "tag" && !/^[a-z0-9-]{2,60}$/.test(clean)) throw awardIdxBad("tag watch must be a slug like 'webgl'");
+  if (award !== undefined && !["sotd", "developer", "honorable"].includes(award)) throw awardIdxBad("watch award must be sotd|developer|honorable");
+  const list = watches || [];
+  const duplicate = list.some((w) => w.kind === kind && (w.pattern === stored || (kind === "url" && awardUrlWatchTarget(w.pattern) === stored)));
+  if (duplicate) throw awardIdxBad("duplicate watch: " + kind + ":" + stored);
+  if (list.length >= AWARD_WATCH_MAX) throw awardIdxBad("too many watches (max 50)");
+  return { kind, pattern: stored, ...(stored !== clean ? { input: pattern.trim() } : {}), award: award || null, createdAt: iso, lastCheckedAt: null, lastSlugs: null };
+}
+function awardRemoveWatch(watches, { kind, pattern } = {}) {
+  const list = watches || [];
+  const clean = String(pattern || "").trim().toLowerCase();
+  const target = kind === "url" ? awardUrlWatchTarget(clean) : clean;
+  const next = list.filter((w) => !(w.kind === kind && (w.pattern === clean || (kind === "url" && awardUrlWatchTarget(w.pattern) === target))));
+  return { watches: next, removed: next.length < list.length };
+}
+function awardWatchHits(w, rows) {
+  return rows.filter((s) => {
+    if (w.kind === "url") return String(s.slug) === awardUrlWatchTarget(w.pattern);
+    if (w.kind === "studio") return String(s.studio || "").toLowerCase().includes(w.pattern);
+    return (s.tags || []).some((t) => String(t).toLowerCase().replace(/\W+/g, "-") === w.pattern);
+  });
+}
+function awardCheckWatches(watches, rows, iso) {
+  const deltas = [];
+  const seeded = [];
+  const next = (watches || []).map((w) => ({ ...w }));
+  for (const w of next) {
+    const hits = awardWatchHits(w, rows);
+    const slugs = hits.map((s) => s.slug).sort();
+    if (w.lastSlugs === null || w.lastSlugs === undefined) {
+      w.lastCheckedAt = iso;
+      w.lastSlugs = slugs;
+      if (hits.length) seeded.push({ watch: { kind: w.kind, pattern: w.pattern }, baselineMatches: hits.map((s) => ({ slug: s.slug, title: s.title, sourceUrl: s.sourceUrl })) });
+      continue;
+    }
+    const prev = new Set(w.lastSlugs || []);
+    const fresh = hits.filter((s) => !prev.has(s.slug));
+    w.lastCheckedAt = iso;
+    w.lastSlugs = slugs;
+    if (fresh.length) deltas.push({ watch: { kind: w.kind, pattern: w.pattern }, matches: fresh.map((s) => ({ slug: s.slug, title: s.title, sourceUrl: s.sourceUrl })) });
+  }
+  return { watches: next, deltas, seeded };
+}
+
+// Shared index contract. Both adapters below supply only storage primitives
+// plus lifecycle operations; caps, clamps, watch/motion semantics and status
+// shape live here so memory and persistent indexes cannot drift.
+function createIndexContract({ root, files, now, read, write, getLock, lifecycle, withWriteLock = (fn) => fn() }) {
+  const iso = () => new Date(now()).toISOString();
+  function getStatus() {
+    const meta = read("meta.json", awardEmptyMeta(now));
+    const sites = read("sites.json", awardEmptySites(now));
+    const elements = read("elements.json", awardEmptyElements(now));
+    const motion = read("motion.json", awardEmptyMotion(now));
+    const details = read("details.json", awardEmptyDetails(now));
+    const tax = read("taxonomy.json", awardEmptyTax(now));
+    const lock = getLock();
+    const finishedAt = meta.indexStatus && meta.indexStatus.finishedAt;
+    const finishedMs = finishedAt ? Date.parse(finishedAt) : NaN;
+    const freshness = Number.isFinite(finishedMs) ? new Date(finishedMs).toISOString() : null;
+    const stale = !Number.isFinite(finishedMs) || (now() - finishedMs >= AWARD_INDEX_STALE_MS);
+    const crawl = meta.crawl ? {
+      planId: meta.crawl.planId || null,
+      cycle: meta.crawl.cycle || 1,
+      pagesTotal: (meta.crawl.tags || []).length,
+      pagesDone: (meta.crawl.done || []).length,
+      complete: !!meta.crawl.finishedAt,
+      startedAt: meta.crawl.startedAt || null,
+      finishedAt: meta.crawl.finishedAt || null,
+    } : null;
+    const recovered = [];
+    if (sites.corrupt) recovered.push("sites.json: " + sites.corrupt);
+    if (elements.corrupt) recovered.push("elements.json: " + elements.corrupt);
+    if (motion.corrupt) recovered.push("motion.json: " + motion.corrupt);
+    if (details.corrupt) recovered.push("details.json: " + details.corrupt);
+    if (tax.corrupt) recovered.push("taxonomy.json: " + tax.corrupt);
+    if (meta.corrupt) recovered.push("meta.json: " + meta.corrupt);
+    return {
+      dir: root, version: AWARD_INDEX_VERSION,
+      counts: { sites: (sites.items || []).length, elements: (elements.items || []).length, motion: (motion.items || []).length, details: (details.items || []).length, taxonomyFilters: (tax.filters || []).length, taxonomyColors: (tax.colors || []).length, watches: (meta.watches || []).length },
+      freshness, stale,
+      provenance: meta.provenance || null,
+      progress: meta.indexStatus || null,
+      pendingPages: meta.progress || [],
+      completedPages: crawl ? crawl.pagesDone : (meta.progress || []).length,
+      crawl,
+      lock: lock ? { held: true, since: Number.isFinite(Date.parse(lock.startedAt)) ? new Date(lock.startedAt).toISOString() : null } : { held: false },
+      ...(sites.corrupt ? { sitesCorrupt: sites.corrupt } : {}),
+      ...(meta.corrupt ? { metaCorrupt: meta.corrupt } : {}),
+      ...(recovered.length ? { recovered } : {}),
+    };
+  }
+  function upsertSites(sites) {
+    const doc = read("sites.json", awardEmptySites(now));
+    const merged = awardMergeSites(doc.items, sites);
+    write("sites.json", { version: AWARD_INDEX_VERSION, updatedAt: iso(), items: merged.items });
+    return { added: merged.added, updated: merged.updated, total: merged.total };
+  }
+  function upsertElements(items) {
+    const doc = read("elements.json", awardEmptyElements(now));
+    const merged = awardMergeElements(doc.items, items);
+    write("elements.json", { version: AWARD_INDEX_VERSION, updatedAt: iso(), items: merged.items });
+    return { added: merged.added, total: merged.total };
+  }
+  // First evaluation of a watch seeds its baseline silently (deltas stay
+  // empty). Detailed form discloses the seeds so callers can show what a
+  // watch is now tracking; checkWatches keeps the pinned deltas-only shape.
+  function checkWatchesDetailed() {
+    return withWriteLock(() => {
+      const meta = read("meta.json", awardEmptyMeta(now));
+      const sites = read("sites.json", awardEmptySites(now));
+      const result = awardCheckWatches(meta.watches, [...awardSiteMap(sites.items).values()], iso());
+      meta.watches = result.watches;
+      write("meta.json", meta);
+      return { deltas: result.deltas, seeded: result.seeded };
+    });
+  }
+  function normalizeDetailRecord(input) {
+    if (!input || typeof input !== "object") throw awardIdxBad("detail record is required");
+    const rawSlug = input.slug ?? (input.detail && input.detail.slug);
+    if (!rawSlug) throw awardIdxBad("detail record needs a slug");
+    const slug = awardNormalizeSlug(rawSlug);
+    const detail = awardPickDetail({ ...(input.detail || input), slug });
+    if (!detail) throw awardIdxBad("detail record needs detail data");
+    return {
+      slug,
+      detail,
+      sourceUrl: detail.sourceUrl || (typeof input.sourceUrl === "string" ? input.sourceUrl.slice(0, 200) : null),
+      capturedAt: typeof input.capturedAt === "string" ? input.capturedAt.slice(0, 40) : iso(),
+      ...(typeof input.parserVersion === "number" ? { parserVersion: input.parserVersion } : {}),
+    };
+  }
+  function writeNormalizedDetailRecords(records) {
+    const fresh = new Map(records.map((record) => [record.slug, record]));
+    if (!fresh.size) return { stored: 0, total: (read("details.json", awardEmptyDetails(now)).items || []).length, slugs: [] };
+    const doc = read("details.json", awardEmptyDetails(now));
+    const existing = (doc.items || []).filter((x) => x && !fresh.has(x.slug));
+    const items = [...fresh.values(), ...existing].slice(0, AWARD_MAX_DETAILS);
+    write("details.json", { version: AWARD_INDEX_VERSION, updatedAt: iso(), items });
+    return { stored: fresh.size, total: items.length, slugs: [...fresh.keys()] };
+  }
+  return {
+    root,
+    files,
+    getStatus,
+    listSites(limit = 50) {
+      const doc = read("sites.json", awardEmptySites(now));
+      return [...awardSiteMap(doc.items).values()].slice(0, awardListLimit(limit));
+    },
+    getSite(slug) {
+      const n = awardNormalizeSlug(slug);
+      const doc = read("sites.json", awardEmptySites(now));
+      return awardSiteMap(doc.items).get(n) || null;
+    },
+    upsertSites,
+    getTaxonomy() { return read("taxonomy.json", awardEmptyTax(now)); },
+    setTaxonomy(tax) {
+      const clean = awardCleanTaxonomy(tax);
+      write("taxonomy.json", { version: AWARD_INDEX_VERSION, updatedAt: iso(), ...clean });
+      return { colors: clean.colors.length, filters: clean.filters.length };
+    },
+    upsertElements,
+    getDetail(slug) {
+      const n = awardNormalizeSlug(slug);
+      const doc = read("details.json", awardEmptyDetails(now));
+      const rec = (doc.items || []).find((x) => x && x.slug === n);
+      return rec || null;
+    },
+    upsertDetail(input) {
+      return withWriteLock(() => {
+        const record = normalizeDetailRecord(input);
+        const got = writeNormalizedDetailRecords([record]);
+        return { slug: record.slug, capturedAt: record.capturedAt, total: got.total };
+      });
+    },
+    // lock:false is only valid for internal callers already holding the index lock.
+    upsertDetails(records, { lock = true } = {}) {
+      if (!Array.isArray(records)) throw awardIdxBad("detail records must be an array");
+      const normalized = records.map(normalizeDetailRecord);
+      return lock ? withWriteLock(() => writeNormalizedDetailRecords(normalized)) : writeNormalizedDetailRecords(normalized);
+    },
+    listElements(limit = 50) {
+      const doc = read("elements.json", awardEmptyElements(now));
+      return (doc.items || []).slice(0, awardListLimit(limit));
+    },
+    getElement(slug) {
+      const doc = read("elements.json", awardEmptyElements(now));
+      return (doc.items || []).find((e) => String(e.slug) === String(slug)) || null;
+    },
+    recordMotion(study) {
+      if (!study || !study.url) throw awardIdxBad("motion study needs a url");
+      const doc = read("motion.json", awardEmptyMotion(now));
+      write("motion.json", { version: AWARD_INDEX_VERSION, updatedAt: iso(), items: awardRecordMotionRows(doc.items, study, iso()) });
+      return study;
+    },
+    searchMotion({ library, easing, scrollModel, limit } = {}) {
+      const doc = read("motion.json", awardEmptyMotion(now));
+      return awardSearchMotionRows(doc.items || [], { library, easing, scrollModel }, limit);
+    },
+    watchAdd({ kind, pattern, award } = {}) {
+      return withWriteLock(() => {
+        const meta = read("meta.json", awardEmptyMeta(now));
+        const rec = awardNewWatch({ kind, pattern, award }, meta.watches || [], iso());
+        meta.watches = [...(meta.watches || []), rec];
+        write("meta.json", meta);
+        return rec;
+      });
+    },
+    watchList() {
+      const meta = read("meta.json", awardEmptyMeta(now));
+      return meta.watches || [];
+    },
+    watchRemove({ kind, pattern } = {}) {
+      return withWriteLock(() => {
+        const meta = read("meta.json", awardEmptyMeta(now));
+        const result = awardRemoveWatch(meta.watches, { kind, pattern });
+        meta.watches = result.watches;
+        write("meta.json", meta);
+        return { removed: result.removed };
+      });
+    },
+    checkWatchesDetailed,
+    checkWatches: () => checkWatchesDetailed().deltas,
+    ...lifecycle,
+  };
 }
 
 function createAwardIndex({ dir, now = () => Date.now() } = {}) {
@@ -2703,36 +3713,12 @@ function createAwardIndex({ dir, now = () => Date.now() } = {}) {
     fs.writeFileSync(tmp, JSON.stringify(obj, null, 1), "utf8");
     fs.renameSync(tmp, full);
   }
-  const emptySites = () => ({ version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items: [] });
-  const emptyElements = () => ({ version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items: [] });
-  const emptyTax = () => ({ version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), colors: [], filters: [] });
-  const emptyMotion = () => ({ version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items: [] });
-  const emptyMeta = () => ({ version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), indexStatus: null, progress: [], baselines: {}, watches: [], crawl: null });
-
-  function siteMap() {
-    const doc = readJson("sites.json", emptySites());
-    const map = new Map();
-    for (const s of (doc.items || [])) if (s && s.slug) map.set(String(s.slug).toLowerCase(), s);
-    return { doc, map };
-  }
-  function upsertSitesImpl(sites) {
-    const { map } = siteMap();
-    let added = 0, updated = 0;
-    for (const s of (sites || [])) {
-      if (!s || !s.slug) continue;
-      const k = String(s.slug).toLowerCase();
-      if (map.has(k)) { map.set(k, { ...map.get(k), ...s }); updated++; }
-      else { map.set(k, s); added++; }
-    }
-    let items = [...map.values()];
-    if (items.length > AWARD_MAX_SITES) items = items.slice(items.length - AWARD_MAX_SITES);
-    writeAtomic("sites.json", { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items });
-    return { added, updated, total: items.length };
-  }
+  const emptyTax = () => awardEmptyTax(now);
+  const emptyMeta = () => awardEmptyMeta(now);
   // Exclusive-create lock (O_EXCL): two processes racing for the same index
   // cannot both believe they own it. A stale/corrupt lock is removed and the
   // create retried once; if another process wins the retry, this caller gets
-  // INDEX_BUSY. Stale takeover remains best-effort (see docs/architecture).
+  // INDEX_BUSY. Stale takeover remains best-effort.
   function acquireLock() {
     const lockFile = path.join(root, "lock.json");
     const payload = JSON.stringify({ startedAt: now(), pid: (globalThis.process && globalThis.process.pid) || 0 });
@@ -2763,6 +3749,19 @@ function createAwardIndex({ dir, now = () => Date.now() } = {}) {
   // Lock must wrap the whole cycle: acquire first, release in finally; an
   // INDEX_BUSY throw from acquire never releases someone else's lock.
   const withLock = async (fn) => { acquireLock(); try { return await fn(); } finally { releaseLock(); } };
+  const withLockSync = (fn) => { acquireLock(); try { return fn(); } finally { releaseLock(); } };
+  const annualDeps = () => ({ core, readJson, writeAtomic, emptyMeta, now, parserVersion: AWARD_PARSER_VERSION });
+  const runCrawl = async (args, cycleArgs) => {
+    try {
+      return await runCycle(cycleArgs);
+    } catch (e) {
+      if (awardIsBlockedError(e) && args && args.client && typeof args.client.getAwardJson === "function") {
+        return awardSyncAnnual({ ...annualDeps(), client: args.client, fallbackFrom: "blocked-" + (e.status || 403), maxPages: cycleArgs.maxPages });
+      }
+      throw e;
+    }
+  };
+  const annualNewWinners = (client, { award, fallbackFrom }) => awardAnnualNewWinners({ ...annualDeps(), client, award, fallbackFrom });
 
   // One crawl cycle. Caller holds the lock. Returns a report naming the plan,
   // what was fetched this call, and what remains.
@@ -2810,8 +3809,8 @@ function createAwardIndex({ dir, now = () => Date.now() } = {}) {
           for (const t of meta.progress.map(String)) if (wanted.includes(t) && !seedDone.includes(t)) seedDone.push(t);
         }
         plan = { planId: "cycle-" + startedAt, cycle: ((stored && stored.cycle) || 0) + 1, tags: wanted, done: seedDone, sitesIndexed: 0, startedAt: iso(), finishedAt: null };
-        // Persist the plan immediately so a crash before page 1 still leaves
-        // resumable state instead of an orphaned taxonomy fetch.
+        // Re-read meta after the taxonomy await so watches/baselines survive.
+        meta = readJson("meta.json", emptyMeta());
         meta.crawl = plan;
         meta.progress = [...plan.done];
         meta.updatedAt = iso();
@@ -2831,7 +3830,7 @@ function createAwardIndex({ dir, now = () => Date.now() } = {}) {
           throw awardErr("UPSTREAM_ERROR", "awwwards collector drift on /websites/" + tag + "/: no readable cards (parser v" + AWARD_PARSER_VERSION + ", blobs=" + scan.diagnostics.blobs + ", malformed=" + scan.diagnostics.malformed + ") — page not indexed, checkpoint kept");
         }
         const sites = scan.sites;
-        if (sites.length) upsertSitesImpl(sites.map((s) => ({ ...s, tags: [...new Set([...(s.tags || []), tag])] })));
+        if (sites.length) core.upsertSites(sites.map((s) => ({ ...s, tags: [...new Set([...(s.tags || []), tag])] })));
         sitesIndexed += sites.length;
         pagesFetched++;
         plan.done.push(tag);
@@ -2848,13 +3847,17 @@ function createAwardIndex({ dir, now = () => Date.now() } = {}) {
       meta = readJson("meta.json", emptyMeta());
       meta.crawl = plan;
       meta.progress = complete ? [] : [...plan.done];
-      if (complete) meta.indexStatus = { startedAt: plan.startedAt, finishedAt: plan.finishedAt, pagesDone: plan.done.length, pagesTotal: plan.tags.length, sitesIndexed: plan.sitesIndexed || 0 };
+      if (complete) {
+        meta.indexStatus = { startedAt: plan.startedAt, finishedAt: plan.finishedAt, pagesDone: plan.done.length, pagesTotal: plan.tags.length, sitesIndexed: plan.sitesIndexed || 0, source: "html-crawl" };
+        meta.provenance = { source: "html-crawl", endpoint: "/websites/", fetchedAt: plan.finishedAt, pages: plan.done.length, sites: plan.sitesIndexed || 0 };
+      }
       meta.updatedAt = iso();
       writeAtomic("meta.json", meta);
       const out = { pagesDone: pagesFetched, pagesTotal: plan.tags.length, sitesIndexed, skipped: skippedAtStart, completedPages: plan.done.length, complete, continued, crawl: crawlView(plan) };
       if (complete) out.note = "crawl cycle complete (" + plan.done.length + "/" + plan.tags.length + " pages); refresh starts a new cycle";
+      // Completes mid-call only when the plan finished exactly at the budget boundary.
       else if (pagesFetched >= budget) out.note = "page budget reached (" + pagesFetched + " this call, " + plan.done.length + "/" + plan.tags.length + " total); action:resume continues the same plan";
-      else out.note = "no pending pages fetched";   // completes mid-call only when the plan finished exactly at the budget boundary
+      else out.note = "no pending pages fetched";
       if (tagsIgnored) out.note = "tags argument ignored: resume continues the stored plan | " + out.note;
       return out;
     } catch (e) {
@@ -2867,233 +3870,125 @@ function createAwardIndex({ dir, now = () => Date.now() } = {}) {
     }
   };
 
-  return {
+  const runNewWinners = async ({ client, award = "sotd" } = {}) => {
+    if (!client || (typeof client.getAwardHtml !== "function" && typeof client.getAwardJson !== "function")) throw awardIdxBad("newWinners needs an award client");
+    if (!AWARD_FILTERS[award]) throw awardIdxBad("award must be sotd|developer|honorable");
+    let html;
+    if (typeof client.getAwardHtml !== "function") {
+      return annualNewWinners(client, { award, fallbackFrom: "no-html-client" });
+    }
+    try {
+      ({ html } = await client.getAwardHtml("/" + AWARD_FILTERS[award] + "/"));
+    } catch (e) {
+      if (awardIsBlockedError(e) && typeof client.getAwardJson === "function") return annualNewWinners(client, { award, fallbackFrom: "blocked-" + (e.status || 403) });
+      throw e;
+    }
+    const scan = awardParseListingEx(html);
+    const parsed = scan.sites;
+    const diag = scan.diagnostics;
+    const parserStamp = { parserVersion: AWARD_PARSER_VERSION, verdict: diag.verdict, blobs: diag.blobs, malformed: diag.malformed };
+    const meta = readJson("meta.json", emptyMeta());
+    const key = "baseline_" + award;
+    const prev = meta.baselines && meta.baselines[key];
+    const day = new Date(now()).toISOString().slice(0, 10);
+    if (diag.verdict === "drift-empty") {
+      return { day, seeded: false, newWinners: [], totalInListing: 0, degraded: true, parser: parserStamp, note: "listing returned no readable cards (collector drift?); baseline preserved — retry later" };
+    }
+    if (!parsed.length) {
+      const prevSlugs = (prev && prev.slugs) || [];
+      if (prevSlugs.length) return { day, seeded: false, newWinners: [], totalInListing: 0, degraded: true, parser: parserStamp, note: "listing had 0 readable cards; kept the previous baseline of " + prevSlugs.length + " slugs so nothing is re-reported as new" };
+      if (!prev) {
+        meta.baselines = { ...(meta.baselines || {}), [key]: { slugs: [], at: new Date(now()).toISOString() } };
+        writeAtomic("meta.json", meta);
+        return { day, seeded: true, newWinners: [], totalInListing: 0, parser: parserStamp, note: "baseline seeded empty; this listing had no readable cards (not drift)" };
+      }
+      return { day, seeded: false, newWinners: [], totalInListing: 0, parser: parserStamp };
+    }
+    const slugs = parsed.map((s) => s.slug);
+    if (!prev) {
+      meta.baselines = { ...(meta.baselines || {}), [key]: { slugs, at: new Date(now()).toISOString() } };
+      writeAtomic("meta.json", meta);
+      core.upsertSites(parsed);
+      return { day, seeded: true, newWinners: [], totalInListing: parsed.length, parser: parserStamp, note: "baseline seeded; no historical delta available yet" };
+    }
+    const seen = new Set(prev.slugs || []);
+    const fresh = parsed.filter((s) => !seen.has(s.slug));
+    meta.baselines[key] = { slugs, at: new Date(now()).toISOString() };
+    writeAtomic("meta.json", meta);
+    core.upsertSites(parsed);
+    return { day, seeded: false, newWinners: fresh, totalInListing: parsed.length, parser: parserStamp };
+  };
+  const core = createIndexContract({
     root,
     files: AWARD_FILES,
-    getStatus() {
-      const meta = readJson("meta.json", emptyMeta());
-      const sites = readJson("sites.json", emptySites());
-      const elements = readJson("elements.json", emptyElements());
-      const motion = readJson("motion.json", emptyMotion());
-      const tax = readJson("taxonomy.json", emptyTax());
-      let lock = null;
+    now,
+    read: readJson,
+    write: writeAtomic,
+    withWriteLock: withLockSync,
+    getLock: () => {
       try {
         const lockFile = path.join(root, "lock.json");
-        if (fs.existsSync(lockFile)) lock = JSON.parse(fs.readFileSync(lockFile, "utf8"));
-      } catch { lock = { unreadable: true }; }
-      const finishedAt = meta.indexStatus && meta.indexStatus.finishedAt;
-      const freshness = finishedAt ? new Date(finishedAt).toISOString() : null;
-      const crawl = meta.crawl ? {
-        planId: meta.crawl.planId || null,
-        cycle: meta.crawl.cycle || 1,
-        pagesTotal: (meta.crawl.tags || []).length,
-        pagesDone: (meta.crawl.done || []).length,
-        complete: !!meta.crawl.finishedAt,
-        startedAt: meta.crawl.startedAt || null,
-        finishedAt: meta.crawl.finishedAt || null,
-      } : null;
-      const recovered = [];
-      if (sites.corrupt) recovered.push("sites.json: " + sites.corrupt);
-      if (elements.corrupt) recovered.push("elements.json: " + elements.corrupt);
-      if (motion.corrupt) recovered.push("motion.json: " + motion.corrupt);
-      if (tax.corrupt) recovered.push("taxonomy.json: " + tax.corrupt);
-      if (meta.corrupt) recovered.push("meta.json: " + meta.corrupt);
-      return {
-        dir: root, version: AWARD_INDEX_VERSION,
-        counts: { sites: (sites.items || []).length, elements: (elements.items || []).length, motion: (motion.items || []).length, taxonomyFilters: (tax.filters || []).length, taxonomyColors: (tax.colors || []).length, watches: (meta.watches || []).length },
-        freshness, stale: !finishedAt || (now() - finishedAt >= AWARD_INDEX_STALE_MS),
-        progress: meta.indexStatus || null,
-        pendingPages: meta.progress || [],
-        completedPages: crawl ? crawl.pagesDone : (meta.progress || []).length,
-        crawl,
-        lock: lock ? { held: true, since: lock.startedAt ? new Date(lock.startedAt).toISOString() : null } : { held: false },
-        ...(sites.corrupt ? { sitesCorrupt: sites.corrupt } : {}),
-        ...(meta.corrupt ? { metaCorrupt: meta.corrupt } : {}),
-        ...(recovered.length ? { recovered } : {}),
-      };
+        if (fs.existsSync(lockFile)) return JSON.parse(fs.readFileSync(lockFile, "utf8"));
+      } catch { return { unreadable: true }; }
+      return null;
     },
-    listSites(limit = 50) {
-      const { map } = siteMap();
-      return [...map.values()].slice(0, Math.max(1, Math.min(limit, 200)));
+    lifecycle: {
+      // Index lifecycle: crawl tag pages via client, resumable, bounded.
+      // A "cycle" is one plan (full tag list) plus a done-checkpoint set.
+      // rebuild continues an unfinished cycle, or starts a new one when the
+      // previous cycle completed; resume only continues pending work and
+      // reports an explicit no-op when the cycle is complete; refresh resets
+      // and starts a new cycle after the lock is held (no pre-lock mutation).
+      // maxPages caps fetches per call, so a plan advances across calls
+      // instead of restarting the same prefix every resume.
+      async rebuild(args = {}) { return withLock(() => runCrawl(args, { ...args, action: "rebuild" })); },
+      async resume(args = {}) { return withLock(() => runCrawl(args, { ...args, action: "resume" })); },
+      async refresh(args = {}) { return withLock(() => runCrawl(args, { ...args, action: "refresh", fresh: true })); },
+      // Winners: baseline seed then delta. Drift or an empty listing never
+      // wipes the baseline — otherwise every known winner would be re-reported
+      // as new on the next healthy fetch.
+      async newWinners(args = {}) {
+        return withLock(() => runNewWinners(args));
+      },
     },
-    getSite(slug) {
-      const n = awardNormalizeSlug(slug);
-      const { map } = siteMap();
-      return map.get(n) || null;
-    },
-    upsertSites(sites) { return upsertSitesImpl(sites); },
-    getTaxonomy() { return readJson("taxonomy.json", emptyTax()); },
-    setTaxonomy(tax) {
-      const colors = Array.isArray(tax.colors) ? [...new Set(tax.colors.map(String))].slice(0, 100) : [];
-      const filters = Array.isArray(tax.filters) ? [...new Set(tax.filters.map(String))].slice(0, 400) : [];
-      writeAtomic("taxonomy.json", { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), colors, filters });
-      return { colors: colors.length, filters: filters.length };
-    },
-    upsertElements(items) {
-      const doc = readJson("elements.json", emptyElements());
-      const map = new Map((doc.items || []).map((e) => [String(e.slug), e]));
-      let added = 0;
-      for (const e of (items || [])) {
-        if (!e || !e.slug) continue;
-        if (!map.has(String(e.slug))) added++;
-        map.set(String(e.slug), e);
-      }
-      let list = [...map.values()];
-      if (list.length > AWARD_MAX_ELEMENTS) list = list.slice(list.length - AWARD_MAX_ELEMENTS);
-      writeAtomic("elements.json", { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items: list });
-      return { added, total: list.length };
-    },
-    listElements(limit = 50) {
-      const doc = readJson("elements.json", emptyElements());
-      return (doc.items || []).slice(0, Math.max(1, Math.min(limit, 200)));
-    },
-    getElement(slug) {
-      const doc = readJson("elements.json", emptyElements());
-      return (doc.items || []).find((e) => String(e.slug) === String(slug)) || null;
-    },
-    recordMotion(study) {
-      if (!study || !study.url) throw awardIdxBad("motion study needs a url");
-      const doc = readJson("motion.json", emptyMotion());
-      const items = (doc.items || []).filter((m) => m.url !== study.url);
-      items.unshift({ ...study, storedAt: new Date(now()).toISOString() });
-      writeAtomic("motion.json", { version: AWARD_INDEX_VERSION, updatedAt: new Date(now()).toISOString(), items: items.slice(0, AWARD_MAX_MOTION) });
-      return study;
-    },
-    searchMotion({ library, easing, scrollModel, limit = 10 } = {}) {
-      const doc = readJson("motion.json", emptyMotion());
-      let items = (doc.items || []);
-      if (library) items = items.filter((m) => JSON.stringify(m).toLowerCase().includes(String(library).toLowerCase()));
-      if (easing) items = items.filter((m) => JSON.stringify(m.easingVocab || m.easings || []).toLowerCase().includes(String(easing).toLowerCase()));
-      if (scrollModel) items = items.filter((m) => String((m.stack && m.stack.scrollModel) || m.scrollModel || "").toLowerCase() === String(scrollModel).toLowerCase());
-      return { total: items.length, items: items.slice(0, Math.max(1, Math.min(limit || 10, 25))), empty: (doc.items || []).length === 0 };
-    },
-    // Index lifecycle: crawl tag pages via client, resumable, bounded.
-    // A "cycle" is one plan (full tag list) plus a done-checkpoint set.
-    // rebuild continues an unfinished cycle, or starts a new one when the
-    // previous cycle completed; resume only continues pending work and
-    // reports an explicit no-op when the cycle is complete; refresh resets
-    // and starts a new cycle after the lock is held (no pre-lock mutation).
-    // maxPages caps fetches per call, so a plan advances across calls
-    // instead of restarting the same prefix every resume.
-    async rebuild(args = {}) { return withLock(() => runCycle({ ...args, action: "rebuild" })); },
-    async resume(args = {}) { return withLock(() => runCycle({ ...args, action: "resume" })); },
-    async refresh(args = {}) { return withLock(() => runCycle({ ...args, action: "refresh", fresh: true })); },
-    // Winners: baseline seed then delta. Drift or an empty listing never
-    // wipes the baseline — otherwise every known winner would be re-reported
-    // as new on the next healthy fetch.
-    async newWinners({ client, award = "sotd" } = {}) {
-      if (!client || typeof client.getAwardHtml !== "function") throw awardIdxBad("newWinners needs an award client");
-      if (!AWARD_FILTERS[award]) throw awardIdxBad("award must be sotd|developer|honorable");
-      const { html } = await client.getAwardHtml("/" + AWARD_FILTERS[award] + "/");
-      const scan = awardParseListingEx(html);
-      const parsed = scan.sites;
-      const diag = scan.diagnostics;
-      const parserStamp = { parserVersion: AWARD_PARSER_VERSION, verdict: diag.verdict, blobs: diag.blobs, malformed: diag.malformed };
-      const meta = readJson("meta.json", emptyMeta());
-      const key = "baseline_" + award;
-      const prev = meta.baselines && meta.baselines[key];
-      const day = new Date(now()).toISOString().slice(0, 10);
-      if (diag.verdict === "drift-empty") {
-        return { day, seeded: false, newWinners: [], totalInListing: 0, degraded: true, parser: parserStamp, note: "listing returned no readable cards (collector drift?); baseline preserved — retry later" };
-      }
-      if (!parsed.length) {
-        const prevSlugs = (prev && prev.slugs) || [];
-        if (prevSlugs.length) return { day, seeded: false, newWinners: [], totalInListing: 0, degraded: true, parser: parserStamp, note: "listing had 0 readable cards; kept the previous baseline of " + prevSlugs.length + " slugs so nothing is re-reported as new" };
-        if (!prev) {
-          meta.baselines = { ...(meta.baselines || {}), [key]: { slugs: [], at: new Date(now()).toISOString() } };
-          writeAtomic("meta.json", meta);
-          return { day, seeded: true, newWinners: [], totalInListing: 0, parser: parserStamp, note: "baseline seeded empty; this listing had no readable cards (not drift)" };
-        }
-        return { day, seeded: false, newWinners: [], totalInListing: 0, parser: parserStamp };
-      }
-      const slugs = parsed.map((s) => s.slug);
-      if (!prev) {
-        meta.baselines = { ...(meta.baselines || {}), [key]: { slugs, at: new Date(now()).toISOString() } };
-        writeAtomic("meta.json", meta);
-        this.upsertSites(parsed);
-        return { day, seeded: true, newWinners: [], totalInListing: parsed.length, parser: parserStamp, note: "baseline seeded; no historical delta available yet" };
-      }
-      const seen = new Set(prev.slugs || []);
-      const fresh = parsed.filter((s) => !seen.has(s.slug));
-      meta.baselines[key] = { slugs, at: new Date(now()).toISOString() };
-      writeAtomic("meta.json", meta);
-      this.upsertSites(parsed);
-      return { day, seeded: false, newWinners: fresh, totalInListing: parsed.length, parser: parserStamp };
-    },
-    watchAdd({ kind, pattern, award } = {}) {
-      if (!["studio", "tag", "url"].includes(kind)) throw awardIdxBad("watch kind must be studio|tag|url");
-      if (typeof pattern !== "string" || !pattern.trim() || pattern.length > 120) throw awardIdxBad("watch pattern must be 1-120 chars");
-      const clean = pattern.trim().toLowerCase();
-      // url watches normalize to the site slug (a URL and its slug are the
-      // same target; storing the raw URL never matched an indexed slug).
-      const stored = kind === "url" ? awardWatchTargetSlug(pattern) : clean;
-      if (kind === "tag" && !/^[a-z0-9-]{2,60}$/.test(clean)) throw awardIdxBad("tag watch must be a slug like 'webgl'");
-      if (award !== undefined && !["sotd", "developer", "honorable"].includes(award)) throw awardIdxBad("watch award must be sotd|developer|honorable");
-      const meta = readJson("meta.json", emptyMeta());
-      const watches = meta.watches || [];
-      const duplicate = watches.some((w) => w.kind === kind && (w.pattern === stored || (kind === "url" && awardUrlWatchTarget(w.pattern) === stored)));
-      if (duplicate) throw awardIdxBad("duplicate watch: " + kind + ":" + stored);
-      if (watches.length >= 50) throw awardIdxBad("too many watches (max 50)");
-      const rec = { kind, pattern: stored, ...(stored !== clean ? { input: pattern.trim() } : {}), award: award || null, createdAt: new Date(now()).toISOString(), lastCheckedAt: null, lastSlugs: null };
-      meta.watches = [...watches, rec];
-      writeAtomic("meta.json", meta);
-      return rec;
-    },
-    watchList() {
-      const meta = readJson("meta.json", emptyMeta());
-      return meta.watches || [];
-    },
-    watchRemove({ kind, pattern } = {}) {
-      const meta = readJson("meta.json", emptyMeta());
-      const clean = String(pattern || "").trim().toLowerCase();
-      const target = kind === "url" ? awardUrlWatchTarget(clean) : clean;
-      const before = (meta.watches || []).length;
-      meta.watches = (meta.watches || []).filter((w) => !(w.kind === kind && (w.pattern === clean || (kind === "url" && awardUrlWatchTarget(w.pattern) === target))));
-      writeAtomic("meta.json", meta);
-      return { removed: (meta.watches.length < before) };
-    },
-    // First evaluation of a watch seeds its baseline silently (deltas stay
-    // empty). Detailed form discloses the seeds so callers can show what a
-    // watch is now tracking; checkWatches keeps the pinned deltas-only shape.
-    checkWatchesDetailed() {
-      const meta = readJson("meta.json", emptyMeta());
-      const { map } = siteMap();
-      const rows = [...map.values()];
-      const deltas = [];
-      const seeded = [];
-      const watches = (meta.watches || []).map((w) => ({ ...w }));
-      for (const w of watches) {
-        const hits = rows.filter((s) => {
-          if (w.kind === "url") return String(s.slug) === awardUrlWatchTarget(w.pattern);
-          if (w.kind === "studio") return String(s.studio || "").toLowerCase().includes(w.pattern);
-          return (s.tags || []).some((t) => String(t).toLowerCase().replace(/\W+/g, "-") === w.pattern);
-        });
-        const slugs = hits.map((s) => s.slug).sort();
-        if (w.lastSlugs === null || w.lastSlugs === undefined) {
-          w.lastCheckedAt = new Date(now()).toISOString();
-          w.lastSlugs = slugs;
-          if (hits.length) seeded.push({ watch: { kind: w.kind, pattern: w.pattern }, baselineMatches: hits.map((s) => ({ slug: s.slug, title: s.title, sourceUrl: s.sourceUrl })) });
-          continue;
-        }
-        const prev = new Set(w.lastSlugs || []);
-        const fresh = hits.filter((s) => !prev.has(s.slug));
-        w.lastCheckedAt = new Date(now()).toISOString();
-        w.lastSlugs = slugs;
-        if (fresh.length) deltas.push({ watch: { kind: w.kind, pattern: w.pattern }, matches: fresh.map((s) => ({ slug: s.slug, title: s.title, sourceUrl: s.sourceUrl })) });
-      }
-      meta.watches = watches;
-      writeAtomic("meta.json", meta);
-      return { deltas, seeded };
-    },
-    checkWatches() { return this.checkWatchesDetailed().deltas; },
-  };
+  });
+  return core;
 }
 
+function createMemoryAwardIndex({ now = () => Date.now() } = {}) {
+  const docs = new Map();
+  const read = (name, fallback) => (docs.has(name) ? structuredClone(docs.get(name)) : fallback);
+  const write = (name, obj) => { docs.set(name, structuredClone(obj)); };
+  const unsupported = (message) => async () => { throw awardErr("UNSUPPORTED_OPERATION", message); };
+  return createIndexContract({
+    root: "(memory)",
+    files: [],
+    now,
+    read,
+    write,
+    getLock: () => null,
+    lifecycle: {
+      rebuild: unsupported("rebuild needs a persistent index + award client"),
+      resume: unsupported("resume needs a persistent index + award client"),
+      refresh: unsupported("refresh needs a persistent index + award client"),
+      newWinners: unsupported("new_winners needs a persistent index + award client; wire the server default"),
+    },
+  });
+}
+
+return { AWARD_INDEX_VERSION, AWARD_INDEX_STALE_MS, AWARD_LOCK_STALE_MS, AWARD_MAX_SITES, AWARD_MAX_ELEMENTS, AWARD_MAX_MOTION, AWARD_MAX_DETAILS, AWARD_LIST_LIMIT, AWARD_MOTION_LIMIT_MAX, AWARD_MOTION_LIMIT_DEFAULT, awardBoundDetail, awardResolveDir, createAwardIndex, createMemoryAwardIndex };
+})();
+
 // ---- browser-cdp.mjs ----
+const __aura_m18 = (() => {
+const { awardErr, awardValidateHttpUrl } = __aura_m16;
+const { PKG_VERSION } = __aura_m0;
 // Module: browser-cdp — optional native Chrome DevTools Protocol adapter.
 // Zero npm deps: finds system Chrome/Chromium, launches an isolated profile,
 // drives it over global WebSocket CDP (navigate, viewport, evaluate,
 // screenshot), cleans up. Missing browser => BROWSER_UNAVAILABLE, never fake.
+
+
 
 const CDP_VIEWPORTS = { desktop: { width: 1440, height: 900 }, mobile: { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true } };
 const CDP_CAPTURE_TIMEOUT_MS = 45000;
@@ -3695,11 +4590,15 @@ function reduceCdpScan(url, scan, t, viewport, evidence = null) {
       gsapPresence: evidence.gsapPresent ? { status: "inferred", basis: "A GSAP global was present; its complete timeline and target semantics were not reconstructed." } : { status: "unavailable", basis: "No GSAP global was detected in this page context." },
       interactionCapture: evidence.interactionCapture || "unavailable",
     } : { status: "unavailable", basis: "No motion evidence object was returned by the browser evaluation." },
-    capturedAt: t, toolVersion: "aura/2.0.0", source: "live-browser",
+    capturedAt: t, toolVersion: "aura/" + PKG_VERSION, source: "live-browser",
   };
 }
 
+return { CDP_VIEWPORTS, CDP_CAPTURE_TIMEOUT_MS, CDP_NAV_TIMEOUT_MS, CDP_MAX_SETTLE_MS, CDP_MAX_FRAMES, CDP_MAX_RECORD_MS, cdpResolveViewport, CDP_SCAN_JS, CDP_RESPONSIVE_JS, CDP_MOTION_EVIDENCE_JS, CDP_MOTION_JS, cdpCollapseBands, cdpBandsFromHtml, cdpPruneOldFiles, cdpPruneOldDirs, createCdpConn, findChromeExecutable, findFfmpeg, createBrowserAdapter, reduceCdpScan };
+})();
+
 // ---- design-research.mjs ----
+const __aura_m19 = (() => {
 // Module: design-research — compact, deterministic design contracts and
 // source-linked evidence cards. No network access or external corpus ingestion.
 const drFields = [
@@ -3965,7 +4864,11 @@ function readResearch(id) {
   return { ...claim, source: { ...source, authors: [...source.authors] }, interpretation: { kind: "research_implication", text: claim.practical_implications[0] } };
 }
 
+return { planDesign, researchSources, researchClaims, searchResearch, readResearch };
+})();
+
 // ---- motion-plan.mjs ----
+const __aura_m20 = (() => {
 // Module: motion-plan — compact, deterministic motion guidance. This is a
 // planning contract, not an observation of a running page.
 const clean = (value, max = 240) => typeof value === "string" && value.trim()
@@ -4048,24 +4951,26 @@ function planMotion(input = {}) {
   };
 }
 
-// ---- tools.mjs ----
-// Module: tools — thin adapters. Each tool validates args at the seam,
-// calls one catalog/guide method, wraps textResult. No retries/caching here
-// (except aura_recommend's single bounded auto-retry + editorial fill).
-const TOOL_SORTS = ['popular', 'recent', 'trending', 'updated'];
-const TOOL_CATS = ['hero','section','button','card','background','header','logo','feature','pricing','testimonial','footer','form','heading'];
-function toolFn_bad(msg) { const e = new Error(msg); e.code = 'BAD_ARGS'; throw e; }
-function toolFn_str(v, name) { if (v !== undefined && typeof v !== 'string') toolFn_bad(name + ' must be a string'); return v; }
-function toolFn_num(v, name) { if (v !== undefined && typeof v !== 'number') toolFn_bad(name + ' must be a number'); return v; }
-function toolFn_bool(v, name) { if (v !== undefined && typeof v !== 'boolean') toolFn_bad(name + ' must be a boolean'); return v; }
-function toolFn_sort(v) { if (v !== undefined && !TOOL_SORTS.includes(v)) toolFn_bad('sort must be one of ' + TOOL_SORTS.join('|')); return v; }
-function theme(v) { if (v !== undefined && v !== 'dark' && v !== 'light') toolFn_bad('theme must be dark|light'); return v; }
+return { planMotion };
+})();
+
+// ---- tool-validation.mjs ----
+const __aura_m21 = (() => {
+// Module: tool-validation ? shared argument validators at the tool seam.
+const SORTS = ['popular', 'recent', 'trending', 'updated'];
+const CATS = ['hero','section','button','card','background','header','logo','feature','pricing','testimonial','footer','form','heading'];
+function bad(msg) { const e = new Error(msg); e.code = 'BAD_ARGS'; throw e; }
+function str(v, name) { if (v !== undefined && typeof v !== 'string') bad(name + ' must be a string'); return v; }
+function num(v, name) { if (v !== undefined && typeof v !== 'number') bad(name + ' must be a number'); return v; }
+function bool(v, name) { if (v !== undefined && typeof v !== 'boolean') bad(name + ' must be a boolean'); return v; }
+function sort(v) { if (v !== undefined && !SORTS.includes(v)) bad('sort must be one of ' + SORTS.join('|')); return v; }
+function theme(v) { if (v !== undefined && v !== 'dark' && v !== 'light') bad('theme must be dark|light'); return v; }
 function normRefs(v, name) {
   if (v === undefined) return v;
   let preview = '';
   try { preview = JSON.stringify(v).slice(0, 120); } catch { preview = String(v).slice(0, 120); }
   const ex = name + ' must be an array like ["732","1364"] or [{id:"732"}] — got ' + preview;
-  if (!Array.isArray(v) || !v.length || v.length > 8) toolFn_bad(ex);
+  if (!Array.isArray(v) || !v.length || v.length > 8) bad(ex);
   const out = [];
   for (const e of v) {
     if (typeof e === 'string' && e) out.push(e);
@@ -4074,13 +4979,79 @@ function normRefs(v, name) {
       if (typeof e.id === 'string' && e.id) out.push(e.id);
       else if (typeof e.id === 'number' && Number.isFinite(e.id)) out.push(String(e.id));
       else if (typeof e.slug === 'string' && e.slug) out.push(e.slug);
-      else toolFn_bad(ex);
-    } else toolFn_bad(ex);
+      else bad(ex);
+    } else bad(ex);
   }
-  if (!out.length) toolFn_bad(ex);
+  if (!out.length) bad(ex);
   return out;
 }
-function toolFn_cat(v) { if (v !== undefined && !TOOL_CATS.includes(v)) toolFn_bad('category must be one of ' + TOOL_CATS.join('|')); return v; }
+function cat(v) { if (v !== undefined && !CATS.includes(v)) bad('category must be one of ' + CATS.join('|')); return v; }
+function awardMode(v, allowed, name) { if (v === undefined) bad(name + ' is required'); if (!allowed.includes(v)) bad(name + ' must be one of ' + allowed.join('|')); return v; }
+function awardLimit(v, def, max) { if (v === undefined) return def; if (typeof v !== 'number' || !Number.isFinite(v)) bad('limit must be a number'); return Math.max(1, Math.min(Math.floor(v), max)); }
+function awardStrArr(v, name, max) { if (v === undefined) return undefined; if (!Array.isArray(v)) bad(name + ' must be an array of strings'); if (v.length > max) bad(name + ' holds max ' + max + ' entries'); for (const e of v) if (typeof e !== 'string' || !e.trim()) bad(name + ' must hold non-empty strings'); return v.map((e) => e.trim()); }
+
+
+return { SORTS, CATS, bad, str, num, bool, sort, theme, normRefs, cat, awardMode, awardLimit, awardStrArr };
+})();
+
+// ---- tool-defs.mjs ----
+const __aura_m22 = (() => {
+const { SORTS, CATS } = __aura_m21;
+// Module: tool-defs ? stable MCP tool contract (35 tools). Kept separate from
+// handler wiring so the schema surface is easy to diff and pin in tests.
+
+const TOOL_DEFS = [
+  { name: 'aura_plan_design', description: 'Turn a brief into a compact Design Contract. Separates supplied facts, recommendations, and open questions; no catalogue rows or code. Then search a few indicated first-party candidates.', inputSchema: { type: 'object', properties: { brief: { type: 'string', minLength: 1, maxLength: 600 }, project_type: { type: 'string', maxLength: 120 }, audience: { type: 'string', maxLength: 300 }, goals: { type: 'array', items: { type: 'string', maxLength: 240 }, maxItems: 5 }, brand_notes: { type: 'string', maxLength: 600 }, content_outline: { type: 'array', items: { type: 'string', maxLength: 240 }, maxItems: 8 }, references: { type: 'array', items: { type: 'string', maxLength: 240 }, maxItems: 5 }, constraints: { type: 'array', items: { type: 'string', maxLength: 240 }, maxItems: 8 }, preferred_stack: { type: 'string', maxLength: 120 } }, required: ['brief'], additionalProperties: false } },
+  { name: 'aura_motion_plan', description: 'Create a compact motion contract for purpose, trigger, target, properties, timing, interruption, reduced-motion, responsive fallback and accessibility. Supplied observation summaries are attributed and not independently verified.', inputSchema: { type: 'object', properties: { purpose: { type: 'string', maxLength: 240 }, trigger: { type: 'string', maxLength: 120 }, target: { type: 'string', maxLength: 160 }, properties: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 40 } }, interaction: { type: 'string', maxLength: 120 }, stack: { type: 'string', maxLength: 120 }, constraints: { type: 'string', maxLength: 360 }, observation: { type: 'object', properties: { source: { type: 'string', maxLength: 300 }, viewport: { type: 'string', maxLength: 80 }, trigger: { type: 'string', maxLength: 120 }, target: { type: 'string', maxLength: 160 }, changes: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 160 } }, limitations: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 200 } } }, additionalProperties: false } }, additionalProperties: false } },
+  { name: 'aura_research_search', description: 'Search curated, compact research evidence cards. Returns at most five findings with source links, limitations, and a detail reference; never returns papers or PDFs.', inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 300 }, limit: { type: 'number', minimum: 1, maximum: 5 } }, required: ['query'], additionalProperties: false } },
+  { name: 'aura_research_read', description: 'Read one selected research evidence card and its source metadata. Returns a compact claim, provenance, limitations, and implication; not source full text.', inputSchema: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 } }, required: ['id'], additionalProperties: false } },
+  { name: 'aura_status', description: 'Catalogue health plus counts (components_free/pro, assets (all) + assets_free/pro, skills, design systems) with a counts_note. Free only, no login. Start here. Carries the update verdict: when update.should_notify_user is true, relay update.user_message (update for better output, GitHub improvements link, invite a star).', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'aura_search_components', description: 'Find free components by brief, category and theme. Results are metadata-first; even slim:false caps source at 1,200 chars/item. Continue with offset; fetch source via aura_get_component.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, category: { type: 'string', enum: CATS }, theme: { type: 'string', enum: ['dark', 'light'] }, negative_theme: { type: 'string', enum: ['dark', 'light'] }, min_views: { type: 'number' }, sort: { type: 'string', enum: SORTS }, limit: { type: 'number' }, offset: { type: 'number' }, slim: { type: 'boolean' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'aura_get_component', description: 'Inspect a free component. Metadata is default; pass chunk for one bounded source chunk or full:true for the first chunk. Accepts numeric id, slug, Aura component URL or aura: prefix; Awwwards refs are rejected with guidance.', inputSchema: { type: 'object', properties: { id: {}, slug: { type: 'string' }, chunk: { type: 'number' }, full: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'aura_search_skills', description: 'Search free Aura agent skills (192). Metadata only, slim by default; use aura_get_skill for the full SKILL.md content. exact_match:true skips fallbacks.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, sort: { type: 'string', enum: SORTS }, limit: { type: 'number' }, offset: { type: 'number' }, slim: { type: 'boolean' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'aura_get_skill', description: 'Inspect a free skill; metadata and frontmatter validation by default. Pass chunk for one body chunk or full:true for the first chunk. Accepts id/slug, Aura skill URL or aura: prefix.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, chunk: { type: 'number' }, full: { type: 'boolean' } }, required: ['id'], additionalProperties: false } },
+  { name: 'aura_search_assets', description: 'Search free Aura assets (images and video). Keywords, media_type image or video. Slim rows by default. exact_match:true skips fallbacks.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, mediaType: { type: 'string', enum: ['image', 'video'] }, commercial_ok: { type: 'boolean' }, sort: { type: 'string', enum: SORTS }, limit: { type: 'number' }, offset: { type: 'number' }, slim: { type: 'boolean' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'aura_search_design_systems', description: 'Search free Aura DESIGN.md systems (725). Metadata + snippets, slim by default; use aura_get_design_system for content. exact_match:true skips fallbacks.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, sort: { type: 'string', enum: SORTS }, limit: { type: 'number' }, offset: { type: 'number' }, slim: { type: 'boolean' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'aura_get_design_system', description: 'Inspect a free design system; metadata and token hints by default. Pass chunk for bounded content/preview or full:true for the first bounded chunks. Accepts id/slug, Aura design-system URL or aura: prefix.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, slug: { type: 'string' }, chunk: { type: 'number' }, full: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'aura_search_all', description: 'One call across components, skills, assets, and design systems in parallel. Free only. Slim rows by default (excerpts, no blobs). Each surface runs its own fallback pipeline, so mixed outcomes are normal (skills may fall back while components go honestly empty) — read isFallback/no_match per surface, not once globally.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' }, slim: { type: 'boolean' }, theme: { type: 'string', enum: ['dark', 'light'] }, negative_theme: { type: 'string', enum: ['dark', 'light'] }, min_views: { type: 'number' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'aura_recommend', description: 'Starter kit for a goal: top 3 free hits per surface with page URLs and rationale. Slim rows + commercial-use note. Empty components auto-retry once via suggested_queries, then editorial picks.', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, theme: { type: 'string', enum: ['dark', 'light'] }, negative_theme: { type: 'string', enum: ['dark', 'light'] }, min_views: { type: 'number' }, slim: { type: 'boolean' } }, required: ['goal'], additionalProperties: false } },
+  { name: 'aura_install_component', description: 'Paste-ready setup for a free component: dependency list, setup steps, file map, fonts. Goes beyond the official Aura MCP, which only reads project source.', inputSchema: { type: 'object', properties: { id: {}, slug: { type: 'string' } }, additionalProperties: false } },
+  { name: 'aura_install_skill', description: 'Save-and-load plan for a free skill: where to put SKILL.md per client plus upstream source.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } },
+  { name: 'aura_use_design_system', description: 'Apply a free DESIGN.md system: token starter CSS plus copy order (tokens first, then markup).', inputSchema: { type: 'object', properties: { id: { type: 'string' }, slug: { type: 'string' } }, additionalProperties: false } },
+  { name: 'aura_bundle', description: 'Fetch 2–8 component records in one call. Returns metadata by default; full:true includes bounded first source chunks. Accepts id/slug/URL/aura: refs; per-item resolution errors are isolated.', inputSchema: { type: 'object', properties: { ids: { type: 'array', items: {} }, slugs: { type: 'array', items: { type: 'string' } }, full: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'aura_scaffold_page', description: 'Plan a page from a brief and optional component refs. Returns tokens, dependencies, order and detail pointers; full:true includes bounded first chunks and reports truncated token source.', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, system: { type: 'string' }, components: { type: 'array', items: {} }, full: { type: 'boolean' } }, required: ['goal'], additionalProperties: false } },
+  { name: 'aura_related', description: 'More-like-this: 3 related items for a component/skill/design-system by tag + text overlap. Discovery never dead-ends.', inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['components', 'skills', 'design_systems'] }, id: {} }, required: ['kind', 'id'], additionalProperties: false } },
+  { name: 'aura_bulk_fetch', description: 'Bulk-fetch 2-8 details in one call for components, design_systems, or assets. Alias-friendly name for aura_bundle. Accepts Aura id/slug/URL/aura: refs; per-item resolution errors never fail the batch.', inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['components', 'design_systems', 'assets'] }, ids: { type: 'array', items: {} } }, required: ['kind', 'ids'], additionalProperties: false } },
+  { name: 'aura_install_asset', description: 'Legal drop-in plan for an asset: direct download URL, preview URL, license (all-rights-reserved per Aura Terms §4 — check page before commercial use), suggested file path.', inputSchema: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'], additionalProperties: false } },
+  { name: 'aura_categories', description: 'The 13 component categories with live free counts. Pick one, then search within it.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'aura_prompt', description: 'Compatibility wrapper for a two-pass design brief. Ask the user to choose theme, sections, system, assets and mood; the second pass suggests Aura tools only. Answers stay customisable.', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, theme: { type: 'string', enum: ['dark', 'light'] }, surfaces: { type: 'array', items: { type: 'string' } }, system: { type: 'string' }, answers: { type: 'object' } }, required: ['goal'], additionalProperties: false } },
+  { name: 'aura_diff', description: 'Compare 2–4 free components by known metadata: theme, dependencies, fonts, structure and source length. Unknown facts stay unknown; no visual/performance claims.', inputSchema: { type: 'object', properties: { components: { type: 'array', minItems: 2, maxItems: 4, items: {} }, goal: { type: 'string' } }, required: ['components'], additionalProperties: false } },
+  { name: 'aura_docs_plan', description: 'Plan a fresh-docs lookup (pure, no fetch). library + need -> Context7 resolve/query plan (trusted: tailwind, gsap, lenis, iconify) + apply steps for Aura files + docs stamp slot. The agent calls Context7, Aura shapes the rest.', inputSchema: { type: 'object', properties: { library: { type: 'string' }, need: { type: 'string' } }, required: ['library', 'need'], additionalProperties: false } },
+  { name: 'aura_docs_check', description: 'Static heuristic lint of pasted code against trusted-library rules (pure, no fetch). library + code_excerpt (under 20000 chars) + optional docs_note -> verdict needs-update|review|unverified|current (current only with docs_note evidence), findings with source links and look-preserving fixes, and next_step to aura_docs_plan/Context7. Never claims live docs were checked.', inputSchema: { type: 'object', properties: { library: { type: 'string' }, code_excerpt: { type: 'string' }, docs_note: { type: 'string' } }, required: ['library', 'code_excerpt'], additionalProperties: false } },
+  { name: 'aura_icon', description: 'Fetch one free icon as ready-to-paste SVG (live). name in kebab-case (bolt, arrow-down). source auto|fontawesome|pixel, style auto|solid|regular|brands. Auto-fallback across styles then libraries; every hit carries license + credit (CC BY 4.0, credit always) plus a font/CSS alternative. 24h icon cache.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, source: { type: 'string', enum: ['auto', 'fontawesome', 'pixel'] }, style: { type: 'string', enum: ['solid', 'regular', 'brands', 'auto'] } }, required: ['name'], additionalProperties: false } },
+  { name: 'aura_version', description: 'Running vs npm-published version (live, hourly cache). Returns update_available, should_notify_user, user_message, repo_url and star_url when behind: tell the user to update for better output, link GitHub to see improvements, and invite them to star the repo if useful. Never fails — offline registries return latest:null. aura_status already carries this verdict on every call.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'aura_award_search', description: 'Search award-winning website references (Awwwards). Modes: sites (ranked refs with preview links), categories (real taxonomy from the index/source), elements (hero/nav/pricing/footer examples), motion (previously recorded motion studies). Local index first, one polite live refresh when empty.', inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['sites', 'categories', 'elements', 'motion'] }, query: { type: 'string' }, slug: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, category: { type: 'string' }, color: { type: 'string' }, technology: { type: 'string' }, award: { type: 'string', enum: ['sotd', 'developer', 'honorable'] }, studio: { type: 'string' }, limit: { type: 'number' }, offset: { type: 'number' }, full: { type: 'boolean' }, library: { type: 'string' }, easing: { type: 'string' }, scrollModel: { type: 'string' } }, required: ['mode'], additionalProperties: false } },
+  { name: 'aura_award_inspect', description: 'Inspect award refs: site_details (palette/tech/awards/evidence), site_elements (section visuals with media URLs), element (one gallery record), compare_sites (2-3 refs: shared vs gaps, missing marked unknown). Accepts Awwwards slugs, /sites/<slug> URLs or awwwards: prefix; Aura refs are rejected with guidance.', inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['site_details', 'site_elements', 'element', 'compare_sites'] }, slug: { type: 'string' }, elementSlug: { type: 'string' }, slugs: { type: 'array', items: { type: 'string' } } }, required: ['mode'], additionalProperties: false } },
+  { name: 'aura_design_blueprint', description: 'Evidence-backed build plan from 1-5 mixed Aura component and Awwwards references + goal: Markdown brief + versioned JSON (spec v2), per-reference resolution report, cached evidence reuse, mapped to real free Aura components/systems (free-only enforced, failures marked unavailable). Accepts Aura id/slug/URL/aura: refs and Awwwards slug/URL/awwwards: refs; never fabricates URLs or copies third-party source.', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, references: { type: 'array', minItems: 1, maxItems: 5, items: { type: 'string', minLength: 1, maxLength: 500 } }, technology: { type: 'string' }, visualDirection: { type: 'string' }, responsive: { type: 'string' }, constraints: { type: 'array', items: { type: 'string' } }, includeStructure: { type: 'boolean' } }, required: ['goal', 'references'], additionalProperties: false } },
+  { name: 'aura_visual_audit', description: 'Capture/analyze a reference or your build. Modes: capture (real browser screenshot), structure (section band map: live-dom or static-html), responsive (measured viewport-width matrix), compare (reference vs build mismatches). Browser unavailable is explicit; loopback only with allowLocal:true.', inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['capture', 'structure', 'responsive', 'compare'] }, url: { type: 'string' }, referenceUrl: { type: 'string' }, buildUrl: { type: 'string' }, viewport: { type: 'string', enum: ['desktop', 'mobile'] }, viewports: { type: 'array', minItems: 1, maxItems: 7, items: { type: 'integer', minimum: 320, maximum: 1920 } }, waitStrategy: { type: 'string', enum: ['load', 'networkidle'] }, settleMs: { type: 'number' }, allowLocal: { type: 'boolean' } }, required: ['mode'], additionalProperties: false } },
+  { name: 'aura_motion_study', description: 'Evidence-backed motion guidance. Modes: inspect (live runtime scan: libs/easing/scroll), record (bounded frame study; .webm only when ffmpeg present), search (stored studies by library/easing/scroll). Never claims unobserved library state.', inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['inspect', 'record', 'search'] }, url: { type: 'string' }, library: { type: 'string' }, easing: { type: 'string' }, scrollModel: { type: 'string' }, frames: { type: 'number' }, durationMs: { type: 'number' }, viewport: { type: 'string', enum: ['desktop', 'mobile'] }, allowLocal: { type: 'boolean' } }, required: ['mode'], additionalProperties: false } },
+  { name: 'aura_award_index', description: 'Local award corpus: status (counts/freshness/lock), rebuild/resume/refresh (bounded polite crawl), new_winners (baseline then delta), watch_add/list/remove (studio/tag/url watches). Never auto-crawls on startup.', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'rebuild', 'resume', 'refresh', 'new_winners', 'watch_add', 'watch_list', 'watch_remove'] }, award: { type: 'string', enum: ['sotd', 'developer', 'honorable'] }, maxPages: { type: 'number' }, kind: { type: 'string', enum: ['studio', 'tag', 'url'] }, pattern: { type: 'string' } }, required: ['action'], additionalProperties: false } },
+];
+
+return { TOOL_DEFS };
+})();
+
+// ---- tools-catalog.mjs ----
+const __aura_m23 = (() => {
+const { textResult } = __aura_m4;
+const { installGuide, tokenHints, buildPrompt, docsStampFor, combineScaffold } = __aura_m5;
+const { bad, str, num, bool, sort, theme, cat, normRefs } = __aura_m21;
+const { resolveAuraReference } = __aura_m10;
+// Module: tools-catalog ? catalogue browsing, install and scaffold handlers.
+
+
+
+
 function skillFrontmatter(content) {
   const text = String(content || "");
   const match = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
@@ -4105,6 +5076,36 @@ function skillFrontmatter(content) {
   const missing = ["name", "description"].filter((key) => !has(key));
   return { valid: missing.length === 0, missing, frontmatter: "present" };
 }
+async function resolveBundleRefs(catalog, kind, refs, max, opts, expectedKind, tool) {
+  const valid = [];
+  const errors = new Map();
+  for (const raw of refs) {
+    try {
+      const value = resolveAuraReference(raw, expectedKind, { tool }).value;
+      if (!valid.includes(value)) valid.push(value);
+    } catch (e) {
+      errors.set(String(raw), String((e && e.message) || e).slice(0, 160));
+    }
+  }
+  const results = valid.length ? await catalog.bundleItems(kind, valid, max, opts) : [];
+  const byId = new Map();
+  results.forEach((r, i) => {
+    const key = r && r.id !== undefined ? String(r.id) : valid[i];
+    if (key !== undefined) byId.set(String(key), r);
+  });
+  const out = [];
+  const seen = new Set();
+  for (const raw of refs) {
+    const key = String(raw);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (errors.has(key)) { out.push({ ok: false, id: raw, error: errors.get(key) }); continue; }
+    const value = resolveAuraReference(raw, expectedKind, { tool }).value;
+    const found = byId.get(String(value));
+    if (found) out.push({ ...found, id: raw });
+  }
+  return out;
+}
 function diffFacts(item) {
   const facets = item.facets || {};
   const code = typeof item.code === "string" ? item.code : "";
@@ -4125,188 +5126,70 @@ function diffFacts(item) {
     compatibility: "unknown", page_url: item.page_url ?? null,
   };
 }
-const TOOL_DEFS = [
-  { name: 'aura_plan_design', description: 'Turn a brief into a compact Design Contract. Separates supplied facts, recommendations, and open questions; no catalogue rows or code. Then search a few indicated first-party candidates.', inputSchema: { type: 'object', properties: { brief: { type: 'string', minLength: 1, maxLength: 600 }, project_type: { type: 'string', maxLength: 120 }, audience: { type: 'string', maxLength: 300 }, goals: { type: 'array', items: { type: 'string', maxLength: 240 }, maxItems: 5 }, brand_notes: { type: 'string', maxLength: 600 }, content_outline: { type: 'array', items: { type: 'string', maxLength: 240 }, maxItems: 8 }, references: { type: 'array', items: { type: 'string', maxLength: 240 }, maxItems: 5 }, constraints: { type: 'array', items: { type: 'string', maxLength: 240 }, maxItems: 8 }, preferred_stack: { type: 'string', maxLength: 120 } }, required: ['brief'], additionalProperties: false } },
-  { name: 'aura_motion_plan', description: 'Create a compact motion contract for purpose, trigger, target, properties, timing, interruption, reduced-motion, responsive fallback and accessibility. Supplied observation summaries are attributed and not independently verified.', inputSchema: { type: 'object', properties: { purpose: { type: 'string', maxLength: 240 }, trigger: { type: 'string', maxLength: 120 }, target: { type: 'string', maxLength: 160 }, properties: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 40 } }, interaction: { type: 'string', maxLength: 120 }, stack: { type: 'string', maxLength: 120 }, constraints: { type: 'string', maxLength: 360 }, observation: { type: 'object', properties: { source: { type: 'string', maxLength: 300 }, viewport: { type: 'string', maxLength: 80 }, trigger: { type: 'string', maxLength: 120 }, target: { type: 'string', maxLength: 160 }, changes: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 160 } }, limitations: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 200 } } }, additionalProperties: false } }, additionalProperties: false } },
-  { name: 'aura_research_search', description: 'Search curated, compact research evidence cards. Returns at most five findings with source links, limitations, and a detail reference; never returns papers or PDFs.', inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 300 }, limit: { type: 'number', minimum: 1, maximum: 5 } }, required: ['query'], additionalProperties: false } },
-  { name: 'aura_research_read', description: 'Read one selected research evidence card and its source metadata. Returns a compact claim, provenance, limitations, and implication; not source full text.', inputSchema: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 } }, required: ['id'], additionalProperties: false } },
-  { name: 'aura_status', description: 'Catalogue health plus counts (components_free/pro, assets (all) + assets_free/pro, skills, design systems) with a counts_note. Free only, no login. Start here.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-  { name: 'aura_search_components', description: 'Find free components by brief, category and theme. Results are metadata-first; even slim:false caps source at 1,200 chars/item. Continue with offset; fetch source via aura_get_component.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, category: { type: 'string', enum: TOOL_CATS }, theme: { type: 'string', enum: ['dark', 'light'] }, negative_theme: { type: 'string', enum: ['dark', 'light'] }, min_views: { type: 'number' }, sort: { type: 'string', enum: TOOL_SORTS }, limit: { type: 'number' }, offset: { type: 'number' }, slim: { type: 'boolean' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
-  { name: 'aura_get_component', description: 'Inspect a free component. Metadata is default; pass chunk for one bounded source chunk or full:true for the first chunk. Numeric id or slug.', inputSchema: { type: 'object', properties: { id: {}, slug: { type: 'string' }, chunk: { type: 'number' }, full: { type: 'boolean' } }, additionalProperties: false } },
-  { name: 'aura_search_skills', description: 'Search free Aura agent skills (192). Metadata only, slim by default; use aura_get_skill for the full SKILL.md content. exact_match:true skips fallbacks.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, sort: { type: 'string', enum: TOOL_SORTS }, limit: { type: 'number' }, offset: { type: 'number' }, slim: { type: 'boolean' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
-  { name: 'aura_get_skill', description: 'Inspect a free skill; metadata and frontmatter validation by default. Pass chunk for one body chunk or full:true for the first chunk.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, chunk: { type: 'number' }, full: { type: 'boolean' } }, required: ['id'], additionalProperties: false } },
-  { name: 'aura_search_assets', description: 'Search free Aura assets (images and video). Keywords, media_type image or video. Slim rows by default. exact_match:true skips fallbacks.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, mediaType: { type: 'string', enum: ['image', 'video'] }, commercial_ok: { type: 'boolean' }, sort: { type: 'string', enum: TOOL_SORTS }, limit: { type: 'number' }, offset: { type: 'number' }, slim: { type: 'boolean' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
-  { name: 'aura_search_design_systems', description: 'Search free Aura DESIGN.md systems (725). Metadata + snippets, slim by default; use aura_get_design_system for content. exact_match:true skips fallbacks.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, sort: { type: 'string', enum: TOOL_SORTS }, limit: { type: 'number' }, offset: { type: 'number' }, slim: { type: 'boolean' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
-  { name: 'aura_get_design_system', description: 'Inspect a free design system; metadata and token hints by default. Pass chunk for bounded content/preview or full:true for the first bounded chunks.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, slug: { type: 'string' }, chunk: { type: 'number' }, full: { type: 'boolean' } }, additionalProperties: false } },
-  { name: 'aura_search_all', description: 'One call across components, skills, assets, and design systems in parallel. Free only. Slim rows by default (excerpts, no blobs). Each surface runs its own fallback pipeline, so mixed outcomes are normal (skills may fall back while components go honestly empty) — read isFallback/no_match per surface, not once globally.', inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' }, slim: { type: 'boolean' }, theme: { type: 'string', enum: ['dark', 'light'] }, negative_theme: { type: 'string', enum: ['dark', 'light'] }, min_views: { type: 'number' }, exact_match: { type: 'boolean' } }, additionalProperties: false } },
-  { name: 'aura_recommend', description: 'Starter kit for a goal: top 3 free hits per surface with page URLs and rationale. Slim rows + commercial-use note. Empty components auto-retry once via suggested_queries, then editorial picks.', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, theme: { type: 'string', enum: ['dark', 'light'] }, negative_theme: { type: 'string', enum: ['dark', 'light'] }, min_views: { type: 'number' }, slim: { type: 'boolean' } }, required: ['goal'], additionalProperties: false } },
-  { name: 'aura_install_component', description: 'Paste-ready setup for a free component: dependency list, setup steps, file map, fonts. Goes beyond the official Aura MCP, which only reads project source.', inputSchema: { type: 'object', properties: { id: {}, slug: { type: 'string' } }, additionalProperties: false } },
-  { name: 'aura_install_skill', description: 'Save-and-load plan for a free skill: where to put SKILL.md per client plus upstream source.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } },
-  { name: 'aura_use_design_system', description: 'Apply a free DESIGN.md system: token starter CSS plus copy order (tokens first, then markup).', inputSchema: { type: 'object', properties: { id: { type: 'string' }, slug: { type: 'string' } }, additionalProperties: false } },
-  { name: 'aura_bundle', description: 'Fetch 2–8 component records in one call. Returns metadata by default; full:true includes bounded first source chunks. Per-item errors are isolated.', inputSchema: { type: 'object', properties: { ids: { type: 'array', items: {} }, slugs: { type: 'array', items: { type: 'string' } }, full: { type: 'boolean' } }, additionalProperties: false } },
-  { name: 'aura_scaffold_page', description: 'Plan a page from a brief and optional component refs. Returns tokens, dependencies, order and detail pointers; full:true includes bounded first chunks and reports truncated token source.', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, system: { type: 'string' }, components: { type: 'array', items: {} }, full: { type: 'boolean' } }, required: ['goal'], additionalProperties: false } },
-  { name: 'aura_related', description: 'More-like-this: 3 related items for a component/skill/design-system by tag + text overlap. Discovery never dead-ends.', inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['components', 'skills', 'design_systems'] }, id: {} }, required: ['kind', 'id'], additionalProperties: false } },
-  { name: 'aura_bulk_fetch', description: 'Bulk-fetch 2-8 details in one call for components, design_systems, or assets. Alias-friendly name for aura_bundle. Per-item errors never fail the batch.', inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['components', 'design_systems', 'assets'] }, ids: { type: 'array', items: {} } }, required: ['kind', 'ids'], additionalProperties: false } },
-  { name: 'aura_install_asset', description: 'Legal drop-in plan for an asset: direct download URL, preview URL, license (all-rights-reserved per Aura Terms §4 — check page before commercial use), suggested file path.', inputSchema: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'], additionalProperties: false } },
-  { name: 'aura_categories', description: 'The 13 component categories with live free counts. Pick one, then search within it.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-  { name: 'aura_prompt', description: 'Compatibility wrapper for a two-pass design brief. Ask the user to choose theme, sections, system, assets and mood; the second pass suggests Aura tools only. Answers stay customisable.', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, theme: { type: 'string', enum: ['dark', 'light'] }, surfaces: { type: 'array', items: { type: 'string' } }, system: { type: 'string' }, answers: { type: 'object' } }, required: ['goal'], additionalProperties: false } },
-  { name: 'aura_diff', description: 'Compare 2–4 free components by known metadata: theme, dependencies, fonts, structure and source length. Unknown facts stay unknown; no visual/performance claims.', inputSchema: { type: 'object', properties: { components: { type: 'array', minItems: 2, maxItems: 4, items: {} }, goal: { type: 'string' } }, required: ['components'], additionalProperties: false } },
-  { name: 'aura_docs_plan', description: 'Plan a fresh-docs lookup (pure, no fetch). library + need -> Context7 resolve/query plan (trusted: tailwind, gsap, lenis, iconify) + apply steps for Aura files + docs stamp slot. The agent calls Context7, Aura shapes the rest.', inputSchema: { type: 'object', properties: { library: { type: 'string' }, need: { type: 'string' } }, required: ['library', 'need'], additionalProperties: false } },
-  { name: 'aura_docs_check', description: 'Check pasted code against fresh docs (pure). library + code_excerpt (under 20000 chars, excerpts not full pages) + optional docs_note -> verdict current|needs-update, look-preserving fixes, version-pin needs_check. Fresh API wins, look stays identical.', inputSchema: { type: 'object', properties: { library: { type: 'string' }, code_excerpt: { type: 'string' }, docs_note: { type: 'string' } }, required: ['library', 'code_excerpt'], additionalProperties: false } },
-  { name: 'aura_icon', description: 'Fetch one free icon as ready-to-paste SVG (live). name in kebab-case (bolt, arrow-down). source auto|fontawesome|pixel, style auto|solid|regular|brands. Auto-fallback across styles then libraries; every hit carries license + credit (CC BY 4.0, credit always) plus a font/CSS alternative. 24h icon cache.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, source: { type: 'string', enum: ['auto', 'fontawesome', 'pixel'] }, style: { type: 'string', enum: ['solid', 'regular', 'brands', 'auto'] } }, required: ['name'], additionalProperties: false } },
-  { name: 'aura_version', description: 'Running vs npm-published version (live, hourly cache). Returns update_available + notice telling the agent to prefer latest (npm i -g aura-components-mcp@latest) when behind. Never fails — offline registries return latest:null. aura_status already carries this verdict on every call.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-  { name: 'aura_award_search', description: 'Search award-winning website references (Awwwards). Modes: sites (ranked refs with preview links), categories (real taxonomy from the index/source), elements (hero/nav/pricing/footer examples), motion (previously recorded motion studies). Local index first, one polite live refresh when empty.', inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['sites', 'categories', 'elements', 'motion'] }, query: { type: 'string' }, slug: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, category: { type: 'string' }, color: { type: 'string' }, technology: { type: 'string' }, award: { type: 'string', enum: ['sotd', 'developer', 'honorable'] }, studio: { type: 'string' }, limit: { type: 'number' }, offset: { type: 'number' }, full: { type: 'boolean' }, library: { type: 'string' }, easing: { type: 'string' }, scrollModel: { type: 'string' } }, required: ['mode'], additionalProperties: false } },
-  { name: 'aura_award_inspect', description: 'Inspect award refs: site_details (palette/tech/awards/evidence), site_elements (section visuals with media URLs), element (one gallery record), compare_sites (2-3 refs: shared vs gaps, missing marked unknown).', inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['site_details', 'site_elements', 'element', 'compare_sites'] }, slug: { type: 'string' }, elementSlug: { type: 'string' }, slugs: { type: 'array', items: { type: 'string' } } }, required: ['mode'], additionalProperties: false } },
-  { name: 'aura_design_blueprint', description: 'Evidence-backed build plan from 2-5 award refs + goal: Markdown brief + versioned JSON, mapped to real free Aura components/systems (free-only enforced, failures marked unavailable). Never copies third-party source.', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, references: { type: 'array', items: { type: 'string' } }, technology: { type: 'string' }, visualDirection: { type: 'string' }, responsive: { type: 'string' }, constraints: { type: 'array', items: { type: 'string' } }, includeStructure: { type: 'boolean' } }, required: ['goal', 'references'], additionalProperties: false } },
-  { name: 'aura_visual_audit', description: 'Capture/analyze a reference or your build. Modes: capture (real browser screenshot), structure (section band map: live-dom or static-html), responsive (measured viewport-width matrix), compare (reference vs build mismatches). Browser unavailable is explicit; loopback only with allowLocal:true.', inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['capture', 'structure', 'responsive', 'compare'] }, url: { type: 'string' }, referenceUrl: { type: 'string' }, buildUrl: { type: 'string' }, viewport: { type: 'string', enum: ['desktop', 'mobile'] }, viewports: { type: 'array', minItems: 1, maxItems: 7, items: { type: 'integer', minimum: 320, maximum: 1920 } }, waitStrategy: { type: 'string', enum: ['load', 'networkidle'] }, settleMs: { type: 'number' }, allowLocal: { type: 'boolean' } }, required: ['mode'], additionalProperties: false } },
-  { name: 'aura_motion_study', description: 'Evidence-backed motion guidance. Modes: inspect (live runtime scan: libs/easing/scroll), record (bounded frame study; .webm only when ffmpeg present), search (stored studies by library/easing/scroll). Never claims unobserved library state.', inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['inspect', 'record', 'search'] }, url: { type: 'string' }, library: { type: 'string' }, easing: { type: 'string' }, scrollModel: { type: 'string' }, frames: { type: 'number' }, durationMs: { type: 'number' }, viewport: { type: 'string', enum: ['desktop', 'mobile'] }, allowLocal: { type: 'boolean' } }, required: ['mode'], additionalProperties: false } },
-  { name: 'aura_award_index', description: 'Local award corpus: status (counts/freshness/lock), rebuild/resume/refresh (bounded polite crawl), new_winners (baseline then delta), watch_add/list/remove (studio/tag/url watches). Never auto-crawls on startup.', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'rebuild', 'resume', 'refresh', 'new_winners', 'watch_add', 'watch_list', 'watch_remove'] }, award: { type: 'string', enum: ['sotd', 'developer', 'honorable'] }, maxPages: { type: 'number' }, kind: { type: 'string', enum: ['studio', 'tag', 'url'] }, pattern: { type: 'string' } }, required: ['action'], additionalProperties: false } },
-];
-function createHandlers(catalog, icons, version, awardDeps) {
-  // Automatic update notice: every aura_status carries the cached version
-  // verdict (hourly npm re-check), so agents learn about updates unprompted.
-  const versionNote = async () => {
-    try {
-      if (version && typeof version.getVersion === "function") return await version.getVersion();
-    } catch { /* status must never fail on version check */ }
-    return null;
-  };
-  // Award subsystem deps (optional for old callers): client (live fetch),
-  // index (persistent JSON store), browser (native CDP). Missing pieces stay
-  // honest: local-empty results + unavailable notes, never invented data.
-  const awardClient = (awardDeps && awardDeps.awardClient) || null;
-  const awardBrowser = (awardDeps && awardDeps.browser) || null;
-  const awardIndex = (awardDeps && awardDeps.awardIndex) || awardFallbackIndex();
-  function awardFallbackIndex() {
-    const sites = new Map(); const elements = new Map(); const motions = [];
-    let tax = { colors: [], filters: [] }; let watches = [];
-    return {
-      root: "(memory)", files: [],
-      getStatus: () => ({ dir: "(memory)", version: 1, counts: { sites: sites.size, elements: elements.size, motion: motions.length, taxonomyFilters: tax.filters.length, taxonomyColors: tax.colors.length, watches: watches.length }, freshness: null, stale: true, progress: null, pendingPages: [], lock: { held: false } }),
-      listSites: (n) => [...sites.values()].slice(0, n || 50),
-      getSite: (slug) => { try { return sites.get(String(slug).toLowerCase()) || null; } catch { return null; } },
-      upsertSites: (rows) => { let added = 0; for (const s of (rows || [])) { if (s && s.slug && !sites.has(String(s.slug).toLowerCase())) added++; if (s && s.slug) sites.set(String(s.slug).toLowerCase(), s); } return { added, updated: 0, total: sites.size }; },
-      getTaxonomy: () => ({ version: 1, colors: tax.colors, filters: tax.filters }),
-      setTaxonomy: (t) => { tax = { colors: (t.colors || []).slice(0, 100), filters: (t.filters || []).slice(0, 400) }; return { colors: tax.colors.length, filters: tax.filters.length }; },
-      upsertElements: (rows) => { let added = 0; for (const e of (rows || [])) { if (e && e.slug && !elements.has(String(e.slug))) added++; if (e && e.slug) elements.set(String(e.slug), e); } return { added, total: elements.size }; },
-      listElements: (n) => [...elements.values()].slice(0, n || 50),
-      getElement: (slug) => elements.get(String(slug)) || null,
-      recordMotion: (s) => { const i = motions.findIndex((m) => m.url === s.url); if (i >= 0) motions.splice(i, 1); motions.unshift(s); return s; },
-      searchMotion: (f) => {
-        let items = [...motions];
-        if (f.library) items = items.filter((m) => JSON.stringify(m).toLowerCase().includes(String(f.library).toLowerCase()));
-        if (f.easing) items = items.filter((m) => JSON.stringify(m.easingVocab || []).toLowerCase().includes(String(f.easing).toLowerCase()));
-        if (f.scrollModel) items = items.filter((m) => String((m.stack && m.stack.scrollModel) || "").toLowerCase() === String(f.scrollModel).toLowerCase());
-        return { total: items.length, items: items.slice(0, 10), empty: motions.length === 0 };
-      },
-      newWinners: async () => { throw awardErr("UNSUPPORTED_OPERATION", "new_winners needs a persistent index + award client; wire the server default"); },
-      rebuild: async () => { throw awardErr("UNSUPPORTED_OPERATION", "rebuild needs a persistent index + award client"); },
-      resume: async () => { throw awardErr("UNSUPPORTED_OPERATION", "resume needs a persistent index + award client"); },
-      refresh: async () => { throw awardErr("UNSUPPORTED_OPERATION", "refresh needs a persistent index + award client"); },
-      watchAdd: (w) => { if (watches.some((x) => x.kind === w.kind && x.pattern === w.pattern)) throw awardErr("BAD_ARGS", "duplicate watch"); if (watches.length >= 50) throw awardErr("BAD_ARGS", "too many watches"); const r = { ...w, createdAt: new Date().toISOString(), lastCheckedAt: null, lastSlugs: null }; watches.push(r); return r; },
-      watchList: () => watches,
-      watchRemove: ({ kind, pattern }) => { const b = watches.length; watches = watches.filter((w) => !(w.kind === kind && w.pattern === String(pattern).toLowerCase())); return { removed: watches.length < b }; },
-      checkWatches: () => [],
-    };
-  }
-  function awardMode(v, allowed, name) { if (v === undefined) toolFn_bad(name + ' is required'); if (!allowed.includes(v)) toolFn_bad(name + ' must be one of ' + allowed.join('|')); return v; }
-  function awardLimit(v, def, max) { if (v === undefined) return def; if (typeof v !== 'number' || !Number.isFinite(v)) toolFn_bad('limit must be a number'); return Math.max(1, Math.min(Math.floor(v), max)); }
-  function awardStrArr(v, name, max) { if (v === undefined) return undefined; if (!Array.isArray(v)) toolFn_bad(name + ' must be an array of strings'); if (v.length > max) toolFn_bad(name + ' holds max ' + max + ' entries'); for (const e of v) if (typeof e !== 'string' || !e.trim()) toolFn_bad(name + ' must hold non-empty strings'); return v.map((e) => e.trim()); }
-  async function awardDetailFor(slug, { withStatic = false } = {}) {
-    const norm = awardNormalizeSlug(slug);
-    const cached = awardIndex.getSite(norm);
-    if (!awardClient) return { slug: norm, summary: cached, detail: null, detailStatus: cached ? 'cached' : 'unavailable', liveError: 'award client not wired' };
-    try {
-      const { html } = await awardClient.getAwardHtml('/sites/' + norm);
-      const detail = awardParseDetail(html, norm);
-      const cachedTags = (cached && cached.tags) || [];
-      // Tags vs Technologies consistency (#5): listing tags (WebGL, 3D, …)
-      // exist even when the page has no Technologies section. Backfill from
-      // tags and LABEL it inferred — never present it as parsed section data.
-      if ((!detail.technologies || !detail.technologies.length) && cachedTags.length) {
-        detail.technologies = [...new Set(cachedTags.map((t) => String(t)))].slice(0, 12);
-        detail.technologiesInferred = true;
-        detail.technologyEvidence = "inferred from listing tags; page has no Technologies section";
-      }
-      const summary = { slug: norm, title: detail.title || (cached && cached.title) || norm, createdAt: (cached && cached.createdAt) || 0, tags: (cached && cached.tags) || [], thumbnailPath: (cached && cached.thumbnailPath) || "", liveUrl: detail.liveUrl || (cached && cached.liveUrl) || null, detailPath: "/sites/" + norm, awards: (detail.awards || []).map((a) => a.title), studio: (cached && cached.studio) || null, source: "awwwards", sourceUrl: detail.sourceUrl };
-      try { awardIndex.upsertSites([summary]); } catch { /* memory fallback never fails */ }
-      try {
-        const media = awardParseElementsSection(html);
-        if (media && media.length) awardIndex.upsertElements(media.map((m) => ({ slug: 'site-' + norm + '-' + String(m.title || 'element').toLowerCase().replace(/\W+/g, '-').slice(0, 60), title: m.title || 'Element', author: summary.studio || summary.title, builtWith: [], related: [], mediaPath: m.mediaPath, mediaType: String(m.mediaPath).endsWith('.mp4') ? 'video' : 'image', mediaUrl: awardElementUrl(m.mediaPath), category: 'uncategorized', siteSlug: norm, source: 'site', sourceUrl: summary.sourceUrl })));
-      } catch { /* backfill best-effort */ }
-      // Static motion cues (opt-in per caller: one extra bounded fetch).
-      // Recorded studies stay authoritative; static markup is supplementary.
-      let motionStatic = null;
-      if (withStatic && summary.liveUrl) {
-        try { motionStatic = await awardStaticMotion(summary.liveUrl); } catch { motionStatic = { status: "unavailable", url: summary.liveUrl, reason: "static scan failed" }; }
-      }
-      return { slug: norm, summary, detail, detailStatus: 'fetched', liveError: null, ...(motionStatic ? { motion_static: motionStatic } : {}) };
-    } catch (e) {
-      if (e && e.code === 'NOT_FOUND') throw e;
-      return { slug: norm, summary: cached, detail: null, detailStatus: cached ? 'cached' : 'unavailable', liveError: String((e && e.message) || e).slice(0, 220) };
-    }
-  }
+function catalogHandlers({ catalog, versionNote }) {
   return {
     aura_status: async () => {
       const [status, update] = await Promise.all([catalog.getStatus(), versionNote()]);
       return textResult(update ? { ...status, update } : status);
     },
     aura_search_components: async (a) => { a = a || {}; return textResult(await catalog.searchCatalog('components', {
-      query: toolFn_str(a.query, 'query'), tag: toolFn_cat(a.category), freeOnly: true, theme: theme(a.theme),
+      query: str(a.query, 'query'), tag: cat(a.category), freeOnly: true, theme: theme(a.theme),
       negative_theme: a.negative_theme === undefined ? undefined : theme(a.negative_theme),
-      min_views: toolFn_num(a.min_views, 'min_views'),
-      sort: toolFn_sort(a.sort), limit: toolFn_num(a.limit, 'limit'), offset: toolFn_num(a.offset, 'offset'),
-      slim: a.slim === undefined ? undefined : toolFn_bool(a.slim, 'slim'),
-      exact_match: a.exact_match === undefined ? undefined : toolFn_bool(a.exact_match, 'exact_match'),
+      min_views: num(a.min_views, 'min_views'),
+      sort: sort(a.sort), limit: num(a.limit, 'limit'), offset: num(a.offset, 'offset'),
+      slim: a.slim === undefined ? undefined : bool(a.slim, 'slim'),
+      exact_match: a.exact_match === undefined ? undefined : bool(a.exact_match, 'exact_match'),
     })); },
-    aura_get_component: async (a) => { a = a || {}; const id = a.id !== undefined ? a.id : a.slug;
-      if (id === undefined || (typeof id !== 'string' && typeof id !== 'number')) toolFn_bad('provide id (number) or slug (string)');
-      const full = a.full === undefined ? undefined : toolFn_bool(a.full, 'full');
-      if (full !== undefined) toolFn_bool(full, 'full');
-      const got = await catalog.getItem('components', id, full === true ? { full: true } : { chunk: a.chunk === undefined ? 0 : toolFn_num(a.chunk, 'chunk') });
+    aura_get_component: async (a) => { a = a || {}; const rawRef = a.id !== undefined ? a.id : a.slug;
+      if (rawRef === undefined || (typeof rawRef !== 'string' && typeof rawRef !== 'number')) bad('provide id (number), slug (string) or an Aura component URL');
+      const id = resolveAuraReference(rawRef, 'aura_component', { tool: 'aura_get_component' }).value;
+      const full = a.full === undefined ? undefined : bool(a.full, 'full');
+      const got = await catalog.getItem('components', id, full === true ? { full: true } : { chunk: a.chunk === undefined ? 0 : num(a.chunk, 'chunk') });
       const item = { ...got.item };
       if (full !== true && a.chunk === undefined) delete item.code;
       return textResult({ summary: "Component detail", ...got, item, metadata_only: full !== true && a.chunk === undefined, retrieval: full ? "source returned up to the configured code chunk cap; use chunk to continue if code_info.truncated" : "use chunk for source or full:true for the first bounded source chunk" }); },
     aura_search_skills: async (a) => { a = a || {}; const r = await catalog.searchCatalog('skills', {
-      query: toolFn_str(a.query, 'query'), sort: toolFn_sort(a.sort), limit: toolFn_num(a.limit, 'limit'), offset: toolFn_num(a.offset, 'offset'),
-      slim: a.slim === undefined ? undefined : toolFn_bool(a.slim, 'slim'),
-      exact_match: a.exact_match === undefined ? undefined : toolFn_bool(a.exact_match, 'exact_match'),
+      query: str(a.query, 'query'), sort: sort(a.sort), limit: num(a.limit, 'limit'), offset: num(a.offset, 'offset'),
+      slim: a.slim === undefined ? undefined : bool(a.slim, 'slim'),
+      exact_match: a.exact_match === undefined ? undefined : bool(a.exact_match, 'exact_match'),
     });
       r.items = (r.items || []).map((it) => {
         const validation = skillFrontmatter(it.content_snippet || it.content_excerpt || "");
         return { ...it, loadable: validation.valid, skill_validation: validation };
       });
       return textResult(r); },
-    aura_get_skill: async (a) => { a = a || {}; if (typeof a.id !== 'string' || !a.id) toolFn_bad('id (string) is required');
-      if (a.full !== undefined) toolFn_bool(a.full, 'full');
-      const got = await catalog.getItem('skills', a.id, a.full === true ? { full: true } : { chunk: a.chunk === undefined ? 0 : toolFn_num(a.chunk, 'chunk') });
+    aura_get_skill: async (a) => { a = a || {}; if (typeof a.id !== 'string' || !a.id) bad('id (string) is required');
+      const id = resolveAuraReference(a.id, 'aura_skill', { tool: 'aura_get_skill' }).value;
+      if (a.full !== undefined) bool(a.full, 'full');
+      const got = await catalog.getItem('skills', id, a.full === true ? { full: true } : { chunk: a.chunk === undefined ? 0 : num(a.chunk, 'chunk') });
       const item = { ...got.item, skill_validation: skillFrontmatter(got.item.content || "") };
       if (a.full !== true && a.chunk === undefined) { item.content_excerpt = String(item.content || "").slice(0, 300); delete item.content; }
       return textResult({ summary: "Skill detail", ...got, item, metadata_only: a.full !== true && a.chunk === undefined, retrieval: a.full ? "content returned up to the configured content chunk cap; use chunk to continue if content_info.truncated" : "use chunk for content or full:true for the first bounded content chunk" }); },
-    aura_search_assets: async (a) => { a = a || {}; const co = a.commercial_ok === undefined ? undefined : toolFn_bool(a.commercial_ok, 'commercial_ok');
-      const r = await catalog.searchCatalog('assets', { query: toolFn_str(a.query, 'query'), mediaType: a.mediaType === undefined ? undefined : (a.mediaType === 'image' || a.mediaType === 'video' ? a.mediaType : toolFn_bad('mediaType must be image|video')), freeOnly: true, sort: toolFn_sort(a.sort), limit: toolFn_num(a.limit, 'limit'), offset: toolFn_num(a.offset, 'offset'), slim: a.slim === undefined ? undefined : toolFn_bool(a.slim, 'slim'), exact_match: a.exact_match === undefined ? undefined : toolFn_bool(a.exact_match, 'exact_match') });
+    aura_search_assets: async (a) => { a = a || {}; const co = a.commercial_ok === undefined ? undefined : bool(a.commercial_ok, 'commercial_ok');
+      const r = await catalog.searchCatalog('assets', { query: str(a.query, 'query'), mediaType: a.mediaType === undefined ? undefined : (a.mediaType === 'image' || a.mediaType === 'video' ? a.mediaType : bad('mediaType must be image|video')), freeOnly: true, sort: sort(a.sort), limit: num(a.limit, 'limit'), offset: num(a.offset, 'offset'), slim: a.slim === undefined ? undefined : bool(a.slim, 'slim'), exact_match: a.exact_match === undefined ? undefined : bool(a.exact_match, 'exact_match') });
       // Gap 5: commercial_ok filter (all-rights-reserved per Aura Terms S4).
       // commercial_ok:true returns [] with explanation, never silence.
       if (co === true) return textResult({ ...r, items: [], commercial_ok: false, commercial_note: 'All Aura catalogue assets are all-rights-reserved per Aura Terms S4. Preview/personal use via page_url; commercial reuse needs Aura permission.' });
       return textResult(r); },
     aura_search_design_systems: async (a) => { a = a || {}; return textResult(await catalog.searchCatalog('design_systems', {
-      query: toolFn_str(a.query, 'query'), sort: toolFn_sort(a.sort), limit: toolFn_num(a.limit, 'limit'), offset: toolFn_num(a.offset, 'offset'),
-      slim: a.slim === undefined ? undefined : toolFn_bool(a.slim, 'slim'),
-      exact_match: a.exact_match === undefined ? undefined : toolFn_bool(a.exact_match, 'exact_match'),
+      query: str(a.query, 'query'), sort: sort(a.sort), limit: num(a.limit, 'limit'), offset: num(a.offset, 'offset'),
+      slim: a.slim === undefined ? undefined : bool(a.slim, 'slim'),
+      exact_match: a.exact_match === undefined ? undefined : bool(a.exact_match, 'exact_match'),
     })); },
-    aura_get_design_system: async (a) => { a = a || {}; const id = a.id !== undefined ? a.id : a.slug;
-      if (typeof id !== 'string' || !id) toolFn_bad('provide id or slug (string)');
-      if (a.full !== undefined) toolFn_bool(a.full, 'full');
-      const got = await catalog.getItem('design_systems', id, a.full === true ? { full: true } : { chunk: a.chunk === undefined ? 0 : toolFn_num(a.chunk, 'chunk') });
+    aura_get_design_system: async (a) => { a = a || {}; const rawRef = a.id !== undefined ? a.id : a.slug;
+      if (typeof rawRef !== 'string' || !rawRef) bad('provide id, slug or an Aura design-system URL (string)');
+      const id = resolveAuraReference(rawRef, 'aura_design_system', { tool: 'aura_get_design_system' }).value;
+      if (a.full !== undefined) bool(a.full, 'full');
+      const got = await catalog.getItem('design_systems', id, a.full === true ? { full: true } : { chunk: a.chunk === undefined ? 0 : num(a.chunk, 'chunk') });
       const item = { ...got.item };
       if (a.full !== true && a.chunk === undefined) { delete item.content; delete item.preview_html; }
       return textResult({ summary: "Design system detail", ...got, item, metadata_only: a.full !== true && a.chunk === undefined, retrieval: a.full ? "bodies returned up to configured per-field chunk caps; use chunk to continue where *_info.truncated" : "use chunk for content/preview or full:true for the first bounded chunks" }); },
-    aura_search_all: async (a) => { a = a || {}; const query = toolFn_str(a.query, 'query'), limit = toolFn_num(a.limit, 'limit') || 5;
-      const slim = a.slim === undefined ? undefined : toolFn_bool(a.slim, 'slim');
+    aura_search_all: async (a) => { a = a || {}; const query = str(a.query, 'query'), limit = num(a.limit, 'limit') || 5;
+      const slim = a.slim === undefined ? undefined : bool(a.slim, 'slim');
       const themeV = a.theme === undefined ? undefined : theme(a.theme);
       const negV = a.negative_theme === undefined ? undefined : theme(a.negative_theme);
-      const minV = toolFn_num(a.min_views, 'min_views');
-      const exactV = a.exact_match === undefined ? undefined : toolFn_bool(a.exact_match, 'exact_match');
+      const minV = num(a.min_views, 'min_views');
+      const exactV = a.exact_match === undefined ? undefined : bool(a.exact_match, 'exact_match');
       const r = await Promise.all([
         catalog.searchCatalog('components', { query, freeOnly: true, limit, slim, theme: themeV, negative_theme: negV, min_views: minV, exact_match: exactV }),
         catalog.searchCatalog('skills', { query, limit, slim, min_views: minV, exact_match: exactV }),
@@ -4314,13 +5197,13 @@ function createHandlers(catalog, icons, version, awardDeps) {
         catalog.searchCatalog('design_systems', { query, limit, slim, min_views: minV, exact_match: exactV }),
       ]);
       return textResult({ query: query || null, components: r[0], skills: r[1], assets: r[2], design_systems: r[3] }); },
-    aura_recommend: async (a) => { a = a || {}; if (typeof a.goal !== 'string' || !a.goal.trim()) toolFn_bad('goal (string) is required');
+    aura_recommend: async (a) => { a = a || {}; if (typeof a.goal !== 'string' || !a.goal.trim()) bad('goal (string) is required');
       // Gap 1: recommend hard-filters theme (not just reranks) — starter kits must not
       // mix light rows into a dark ask. min_views gates noise; both are explicit params.
       const themeV = a.theme === undefined ? undefined : theme(a.theme);
       const negative_themeV = a.negative_theme === undefined ? undefined : theme(a.negative_theme);
-      const min_views = toolFn_num(a.min_views, 'min_views');
-      const slim = a.slim === undefined ? undefined : toolFn_bool(a.slim, 'slim');
+      const min_views = num(a.min_views, 'min_views');
+      const slim = a.slim === undefined ? undefined : bool(a.slim, 'slim');
       const r = await Promise.all([
         catalog.searchCatalog('components', { query: a.goal, freeOnly: true, limit: 3, theme: themeV, negative_theme: negative_themeV, min_views, slim }),
         catalog.searchCatalog('skills', { query: a.goal, limit: 3, slim }),
@@ -4360,17 +5243,20 @@ function createHandlers(catalog, icons, version, awardDeps) {
         commercial_note: 'Assets (and component art) are all-rights-reserved per Aura Terms §4: fine to prototype, get Aura permission before commercial ship.',
         components: r[0], skills: r[1], assets: r[2], design_systems: r[3],
         starter_kit: { components: pick(r[0]), skills: pick(r[1]), assets: pick(r[2]), design_systems: pick(r[3]) } }); },
-    aura_install_component: async (a) => { a = a || {}; const id = a.id !== undefined ? a.id : a.slug;
-      if (id === undefined || (typeof id !== 'string' && typeof id !== 'number')) toolFn_bad('provide id (number) or slug (string)');
+    aura_install_component: async (a) => { a = a || {}; const rawRef = a.id !== undefined ? a.id : a.slug;
+      if (rawRef === undefined || (typeof rawRef !== 'string' && typeof rawRef !== 'number')) bad('provide id (number), slug (string) or an Aura component URL');
+      const id = resolveAuraReference(rawRef, 'aura_component', { tool: 'aura_install_component' }).value;
       const got = await catalog.getItem('components', id);
       // Pro refusal enforced centrally in catalog.getItem (fail-closed).
       const compInstall = installGuide('components', got.item);
       return textResult({ item: got.item, install: compInstall, docs_stamp: docsStampFor(compInstall.deps) }); },
-    aura_install_skill: async (a) => { a = a || {}; if (typeof a.id !== 'string' || !a.id) toolFn_bad('id (string) is required');
-      const got = await catalog.getItem('skills', a.id);
+    aura_install_skill: async (a) => { a = a || {}; if (typeof a.id !== 'string' || !a.id) bad('id (string) is required');
+      const id = resolveAuraReference(a.id, 'aura_skill', { tool: 'aura_install_skill' }).value;
+      const got = await catalog.getItem('skills', id);
       return textResult({ item: got.item, install: installGuide('skills', got.item), docs_stamp: { status: 'unchecked', needs_check: ['SKILL.md is a vendored snapshot — re-check source_url for updates'], note: 'No library pins in skill installs.' } }); },
-    aura_use_design_system: async (a) => { a = a || {}; const id = a.id !== undefined ? a.id : a.slug;
-      if (typeof id !== 'string' || !id) toolFn_bad('provide id or slug (string)');
+    aura_use_design_system: async (a) => { a = a || {}; const rawRef = a.id !== undefined ? a.id : a.slug;
+      if (typeof rawRef !== 'string' || !rawRef) bad('provide id, slug or an Aura design-system URL (string)');
+      const id = resolveAuraReference(rawRef, 'aura_design_system', { tool: 'aura_use_design_system' }).value;
       const got = await catalog.getItem('design_systems', id);
       const dsInstall = installGuide('design_systems', got.item);
       return textResult({ item: got.item, install: dsInstall, tokens: tokenHints(got.item.content || '', got.item.preview_html || ''), docs_stamp: docsStampFor(dsInstall.deps) }); },
@@ -4378,94 +5264,49 @@ function createHandlers(catalog, icons, version, awardDeps) {
       const s = (cats || []).reduce((n, c) => n + (typeof c.free === 'number' ? c.free : 0), 0);
       return textResult({ categories: cats, overlap_note: 'Counts overlap: components carry multiple tags, so per-category free counts sum to ' + s + ' (> 2495 free total). They triage depth, not a partition.' }); },
     aura_prompt: async (a) => { a = a || {}; return textResult(buildPrompt({ goal: typeof a.goal === 'string' ? a.goal : undefined, theme: a.theme, surfaces: a.surfaces, system: a.system, answers: a.answers })); },
-    aura_plan_design: async (a) => { a = a || {};
-      const brief = toolFn_str(a.brief, 'brief');
-      if (!brief || !brief.trim() || brief.length > 600) toolFn_bad('brief must contain 1-600 characters');
-      for (const key of ['project_type', 'audience', 'brand_notes', 'preferred_stack']) {
-        if (a[key] !== undefined && (typeof a[key] !== 'string' || a[key].length > (key === 'brand_notes' ? 600 : key === 'audience' ? 300 : key === 'project_type' || key === 'preferred_stack' ? 120 : 600))) toolFn_bad(key + ' must be a bounded string');
-      }
-      for (const [key, cap] of [['goals', 5], ['content_outline', 8], ['references', 5], ['constraints', 8]]) {
-        if (a[key] !== undefined && (!Array.isArray(a[key]) || a[key].length > cap || a[key].some((v) => typeof v !== 'string' || v.length > 240))) toolFn_bad(key + ' must be an array of at most ' + cap + ' strings (240 characters each)');
-      }
-      return textResult(planDesign(a)); },
-    aura_motion_plan: async (a) => { a = a || {};
-      for (const [key, cap] of [['purpose', 240], ['trigger', 120], ['target', 160], ['interaction', 120], ['stack', 120], ['constraints', 360]]) {
-        if (a[key] !== undefined && (typeof a[key] !== 'string' || a[key].length > cap)) toolFn_bad(key + ' must be a string of at most ' + cap + ' characters');
-      }
-      if (a.properties !== undefined && (!Array.isArray(a.properties) || a.properties.length > 5 || a.properties.some((x) => typeof x !== 'string' || x.length > 40))) toolFn_bad('properties must contain at most 5 strings (40 characters each)');
-      if (a.observation !== undefined) {
-        if (!a.observation || typeof a.observation !== 'object' || Array.isArray(a.observation)) toolFn_bad('observation must be an object');
-        const observationKeys = new Set(['source', 'viewport', 'trigger', 'target', 'changes', 'limitations']);
-        if (Object.keys(a.observation).some((key) => !observationKeys.has(key))) toolFn_bad('observation contains an unsupported field');
-        for (const [key, cap] of [['source', 300], ['viewport', 80], ['trigger', 120], ['target', 160]]) {
-          if (a.observation[key] !== undefined && (typeof a.observation[key] !== 'string' || a.observation[key].length > cap)) toolFn_bad('observation.' + key + ' must be a bounded string');
-        }
-        for (const [key, cap] of [['changes', 160], ['limitations', 200]]) {
-          const values = a.observation[key];
-          if (values !== undefined && (!Array.isArray(values) || values.length > 5 || values.some((x) => typeof x !== 'string' || x.length > cap))) toolFn_bad('observation.' + key + ' must contain at most 5 bounded strings');
-        }
-      }
-      return textResult(planMotion(a)); },
-    aura_research_search: async (a) => { a = a || {};
-      const query = toolFn_str(a.query, 'query');
-      if (!query || !query.trim() || query.length > 300) toolFn_bad('query must contain 1-300 characters');
-      const limit = a.limit === undefined ? 3 : toolFn_num(a.limit, 'limit');
-      if (!Number.isInteger(limit) || limit < 1 || limit > 5) toolFn_bad('limit must be an integer from 1 to 5');
-      return textResult(searchResearch(query, limit)); },
-    aura_research_read: async (a) => { a = a || {};
-      const id = toolFn_str(a.id, 'id');
-      if (!id || id.length > 100) toolFn_bad('id must contain 1-100 characters');
-      const card = readResearch(id);
-      if (!card) { const e = new Error('research claim not found: ' + id); e.code = 'NOT_FOUND'; throw e; }
-      return textResult(card); },
     aura_diff: async (a) => { a = a || {};
       const refs = normRefs(a.components, 'components');
-      if (!refs || refs.length < 2 || refs.length > 4) toolFn_bad('components must contain 2-4 id/slug references');
-      const results = await catalog.bundleItems('components', refs, 4);
-      return textResult({ summary: "Known-fact comparison of " + results.filter((r) => r.ok).length + " free components", goal: toolFn_str(a.goal, 'goal') || null, items: results.map((r) => r.ok ? { ok: true, ...diffFacts(r.item) } : r), limitations: { bundle_size: "unknown", runtime_performance: "unknown", visual_quality: "unknown", compatibility: "unknown unless present in source metadata" } }); },
-    aura_docs_plan: async (a) => { a = a || {}; return textResult(buildDocsPlan({ library: typeof a.library === 'string' ? a.library : undefined, need: typeof a.need === 'string' ? a.need : undefined })); },
-    aura_docs_check: async (a) => { a = a || {}; return textResult(buildDocsCheck({ library: typeof a.library === 'string' ? a.library : undefined, code_excerpt: typeof a.code_excerpt === 'string' ? a.code_excerpt : undefined, docs_note: toolFn_str(a.docs_note, 'docs_note') })); },
-    aura_icon: async (a) => { a = a || {}; if (!icons || typeof icons.getIcon !== 'function') { const e = new Error('icons backend not wired'); throw e; }
-      const name = typeof a.name === 'string' ? a.name : toolFn_bad('name (string) is required — e.g. {name:"bolt"}');
-      const source = a.source === undefined ? undefined : (a.source === 'auto' || a.source === 'fontawesome' || a.source === 'pixel' ? a.source : toolFn_bad('source must be auto|fontawesome|pixel'));
-      const style = a.style === undefined ? undefined : (a.style === 'auto' || a.style === 'solid' || a.style === 'regular' || a.style === 'brands' ? a.style : toolFn_bad('style must be auto|solid|regular|brands'));
-      return textResult(await icons.getIcon({ name, source, style })); },
-    aura_version: async () => { if (!version || typeof version.getVersion !== 'function') { const e = new Error('version backend not wired'); throw e; }
-      return textResult(await version.getVersion()); },
+      if (!refs || refs.length < 2 || refs.length > 4) bad('components must contain 2-4 id/slug references');
+      const results = await resolveBundleRefs(catalog, 'components', refs, 4, {}, 'aura_component', 'aura_diff');
+      return textResult({ summary: "Known-fact comparison of " + results.filter((r) => r.ok).length + " free components", goal: str(a.goal, 'goal') || null, items: results.map((r) => r.ok ? { ok: true, ...diffFacts(r.item) } : r), limitations: { bundle_size: "unknown", runtime_performance: "unknown", visual_quality: "unknown", compatibility: "unknown unless present in source metadata" } }); },
     aura_bundle: async (a) => { a = a || {}; const ids = normRefs(a.ids, 'ids') || normRefs(a.slugs, 'slugs');
-      if (!ids || !ids.length) toolFn_bad('provide ids (array of 1-8 numbers/strings) or slugs (array of strings)');
-      const full = a.full === undefined ? false : toolFn_bool(a.full, 'full');
-      const results = await catalog.bundleItems('components', ids, 8, { full });
+      if (!ids || !ids.length) bad('provide ids (array of 1-8 numbers/strings) or slugs (array of strings)');
+      const full = a.full === undefined ? false : bool(a.full, 'full');
+      const results = await resolveBundleRefs(catalog, 'components', ids, 8, { full }, 'aura_component', 'aura_bundle');
       const sourceTruncated = full && results.some((r) => r.ok && r.item?.code_info?.truncated === true);
       return textResult({ summary: results.length + " component record(s)", kind: 'components', results, truncated: sourceTruncated, next_cursor: null, retrieval: full ? "source included up to per-component chunk caps; when truncated is true, inspect code_info and call aura_get_component with chunk to continue" : "metadata only; call aura_get_component with chunk or full:true for source" }); },
     aura_related: async (a) => { a = a || {}; const k = a.kind;
-      if (k !== 'components' && k !== 'skills' && k !== 'design_systems') toolFn_bad('kind must be components|skills|design_systems');
-      const id = a.id; if (typeof id !== 'string' && typeof id !== 'number') toolFn_bad('id is required');
-      return textResult(await catalog.relatedItems(k, id, 3)); },
-    aura_install_asset: async (a) => { a = a || {}; if (typeof a.id !== 'number') toolFn_bad('id (number) is required');
+      if (k !== 'components' && k !== 'skills' && k !== 'design_systems') bad('kind must be components|skills|design_systems');
+      const id = a.id; if (typeof id !== 'string' && typeof id !== 'number') bad('id is required');
+      const expected = k === 'components' ? 'aura_component' : k === 'skills' ? 'aura_skill' : 'aura_design_system';
+      return textResult(await catalog.relatedItems(k, resolveAuraReference(id, expected, { tool: 'aura_related' }).value, 3)); },
+    aura_install_asset: async (a) => { a = a || {}; if (typeof a.id !== 'number') bad('id (number) is required');
       const got = await catalog.getItem('assets', a.id);
       const it = got.item; const fx = (it.facets || {});
       return textResult({ item: it, install: { kind: 'assets', title: it.title, page_url: it.page_url, license: fx.license || 'all-rights-reserved (Aura Terms §4)', terms_url: 'https://www.aura.build/terms', download: fx.download || null, preview: fx.preview || null, files: [{ path: 'assets/' + it.id + '-' + String(it.title || 'asset').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) + '.jpg', contains: 'downloaded original' }], steps: ['Check the license on the Aura asset page before commercial use — this server reports unknown, never assumes free-to-sell.', 'Download the download URL into the suggested path.', 'Use the preview URL for <img> srcset while drafting.'] }, docs_stamp: { status: 'unchecked', needs_check: ['license per page_url — terms can change'], note: 'No library pins in asset installs.' } }); },
     aura_bulk_fetch: async (a) => { a = a || {}; const kind = a.kind;
-      if (kind !== 'components' && kind !== 'design_systems' && kind !== 'assets') toolFn_bad('kind must be components|design_systems|assets');
+      if (kind !== 'components' && kind !== 'design_systems' && kind !== 'assets') bad('kind must be components|design_systems|assets');
       const ids = normRefs(a.ids, 'ids');
-      if (!ids || !ids.length) toolFn_bad('provide ids (array of 1-8)');
-      return textResult({ kind, results: await catalog.bundleItems(kind, ids) }); },
-    aura_scaffold_page: async (a) => { a = a || {}; if (typeof a.goal !== 'string' || !a.goal.trim()) toolFn_bad('goal (string) is required');
-      const sysRef = (typeof a.system === 'string' && a.system) ? a.system : null;
-      const compRefs = normRefs(a.components, 'components') || [];
-      const full = a.full === undefined ? false : toolFn_bool(a.full, 'full');
+      if (!ids || !ids.length) bad('provide ids (array of 1-8)');
+      const results = kind === 'assets'
+        ? await catalog.bundleItems(kind, ids)
+        : await resolveBundleRefs(catalog, kind, ids, 8, {}, kind === 'components' ? 'aura_component' : 'aura_design_system', 'aura_bulk_fetch');
+      return textResult({ kind, results }); },
+    aura_scaffold_page: async (a) => { a = a || {}; if (typeof a.goal !== 'string' || !a.goal.trim()) bad('goal (string) is required');
+      const sysRef = (typeof a.system === 'string' && a.system) ? resolveAuraReference(a.system, 'aura_design_system', { tool: 'aura_scaffold_page' }).value : null;
+      const compRefs = (normRefs(a.components, 'components') || []).map((r) => resolveAuraReference(r, 'aura_component', { tool: 'aura_scaffold_page' }).value);
+      const full = a.full === undefined ? false : bool(a.full, 'full');
       const fullOpt = { full };
       const [sys, bundle] = await Promise.all([
         sysRef ? catalog.getItem('design_systems', sysRef, fullOpt).catch(() => null) : catalog.searchCatalog('design_systems', { query: a.goal, limit: 1 }).then((r) => (r.items[0] ? { item: r.items[0] } : null)),
-        compRefs.length ? catalog.bundleItems('components', compRefs, 8, fullOpt).then((rs) => ({ items: rs.filter((x) => x.ok).map((x) => x.item), dropped: rs.filter((x) => !x.ok).length })) : catalog.searchCatalog('components', { query: a.goal, freeOnly: true, limit: 3 }).then((r) => ({ items: r.items, dropped: 0 })),
+        compRefs.length ? resolveBundleRefs(catalog, 'components', compRefs, 8, fullOpt, 'aura_component', 'aura_scaffold_page').then((rs) => ({ items: rs.filter((x) => x.ok).map((x) => x.item), dropped: rs.filter((x) => !x.ok).length })) : catalog.searchCatalog('components', { query: a.goal, freeOnly: true, limit: 3 }).then((r) => ({ items: r.items, dropped: 0 })),
       ]);
       const comps = bundle.items;
       // Pro guard: explicit-id bundles can name Pro rows — free flows never ship them.
       const freeComps = (comps || []).filter((c) => c && c.premium === false);
       const proFiltered = (comps || []).length - freeComps.length;
       const sysItem = sys && sys.item ? sys.item : null;
-      const toks = sysItem ? tokenHints(sysItem.content || '') : { tokens: {}, css: '' };
+      const toks = sysItem ? tokenHints(sysItem.content || '', sysItem.preview_html || '') : { tokens: {}, css: '' };
       const { guides, combined_deps: deps, files } = combineScaffold(sysItem, freeComps);
       const compactSystem = sysItem ? { ...sysItem } : null;
       const compactComponents = freeComps.map((c) => ({ ...c }));
@@ -4474,8 +5315,262 @@ function createHandlers(catalog, icons, version, awardDeps) {
         for (const c of compactComponents) delete c.code;
       }
       return textResult({ summary: "Page build plan for " + freeComps.length + " free component(s)", goal: a.goal, order: ['1 tokens.css', '2 system preview_html', '3 component markup in listed order'], tokens_css: toks.css || '', tokens_source_truncated: !!(full && sysItem?.content_info?.truncated), system: compactSystem, ...(sysItem ? {} : { system_note: 'no design system matched this goal — tokens.css is empty; fetch one via aura_search_design_systems or proceed with component defaults' }), components: compactComponents, guides, combined_deps: deps, files, docs_stamp: docsStampFor(deps), metadata_only: !full, retrieval: full ? "source included up to per-item chunk caps; check *_info.truncated and use detail chunk retrieval to continue" : "fetch referenced item with aura_get_component/aura_get_design_system for source", ...(bundle.dropped ? { dropped_refs: bundle.dropped, dropped_note: 'Some requested refs resolved to missing or Pro (paid) components and were omitted — see per-id errors via aura_bundle.' } : {}), ...(proFiltered ? { pro_filtered_out: proFiltered, pro_note: 'Pro (paid) components were refused — free-only scaffold ships free rows.' } : {}), license_note: 'Markup and any pulled assets are all-rights-reserved per Aura Terms §4 — fine to prototype, check each page_url before commercial ship.' }); },
+  };
+}
+
+return { catalogHandlers };
+})();
+
+// ---- tools-design.mjs ----
+const __aura_m24 = (() => {
+const { textResult } = __aura_m4;
+const { buildDocsPlan, buildDocsCheck } = __aura_m5;
+const { planDesign, searchResearch, readResearch } = __aura_m19;
+const { planMotion } = __aura_m20;
+const { bad, str, num } = __aura_m21;
+// Module: tools-design ? design contract, motion plan, research and docs handlers.
+
+
+
+
+
+function designHandlers() {
+  return {
+    aura_plan_design: async (a) => { a = a || {};
+      const brief = str(a.brief, 'brief');
+      if (!brief || !brief.trim() || brief.length > 600) bad('brief must contain 1-600 characters');
+      for (const key of ['project_type', 'audience', 'brand_notes', 'preferred_stack']) {
+        if (a[key] !== undefined && (typeof a[key] !== 'string' || a[key].length > (key === 'brand_notes' ? 600 : key === 'audience' ? 300 : key === 'project_type' || key === 'preferred_stack' ? 120 : 600))) bad(key + ' must be a bounded string');
+      }
+      for (const [key, cap] of [['goals', 5], ['content_outline', 8], ['references', 5], ['constraints', 8]]) {
+        if (a[key] !== undefined && (!Array.isArray(a[key]) || a[key].length > cap || a[key].some((v) => typeof v !== 'string' || v.length > 240))) bad(key + ' must be an array of at most ' + cap + ' strings (240 characters each)');
+      }
+      return textResult(planDesign(a)); },
+    aura_motion_plan: async (a) => { a = a || {};
+      for (const [key, cap] of [['purpose', 240], ['trigger', 120], ['target', 160], ['interaction', 120], ['stack', 120], ['constraints', 360]]) {
+        if (a[key] !== undefined && (typeof a[key] !== 'string' || a[key].length > cap)) bad(key + ' must be a string of at most ' + cap + ' characters');
+      }
+      if (a.properties !== undefined && (!Array.isArray(a.properties) || a.properties.length > 5 || a.properties.some((x) => typeof x !== 'string' || x.length > 40))) bad('properties must contain at most 5 strings (40 characters each)');
+      if (a.observation !== undefined) {
+        if (!a.observation || typeof a.observation !== 'object' || Array.isArray(a.observation)) bad('observation must be an object');
+        const observationKeys = new Set(['source', 'viewport', 'trigger', 'target', 'changes', 'limitations']);
+        if (Object.keys(a.observation).some((key) => !observationKeys.has(key))) bad('observation contains an unsupported field');
+        for (const [key, cap] of [['source', 300], ['viewport', 80], ['trigger', 120], ['target', 160]]) {
+          if (a.observation[key] !== undefined && (typeof a.observation[key] !== 'string' || a.observation[key].length > cap)) bad('observation.' + key + ' must be a bounded string');
+        }
+        for (const [key, cap] of [['changes', 160], ['limitations', 200]]) {
+          const values = a.observation[key];
+          if (values !== undefined && (!Array.isArray(values) || values.length > 5 || values.some((x) => typeof x !== 'string' || x.length > cap))) bad('observation.' + key + ' must contain at most 5 bounded strings');
+        }
+      }
+      return textResult(planMotion(a)); },
+    aura_research_search: async (a) => { a = a || {};
+      const query = str(a.query, 'query');
+      if (!query || !query.trim() || query.length > 300) bad('query must contain 1-300 characters');
+      const limit = a.limit === undefined ? 3 : num(a.limit, 'limit');
+      if (!Number.isInteger(limit) || limit < 1 || limit > 5) bad('limit must be an integer from 1 to 5');
+      return textResult(searchResearch(query, limit)); },
+    aura_research_read: async (a) => { a = a || {};
+      const id = str(a.id, 'id');
+      if (!id || id.length > 100) bad('id must contain 1-100 characters');
+      const card = readResearch(id);
+      if (!card) { const e = new Error('research claim not found: ' + id); e.code = 'NOT_FOUND'; throw e; }
+      return textResult(card); },
+    aura_docs_plan: async (a) => { a = a || {}; return textResult(buildDocsPlan({ library: typeof a.library === 'string' ? a.library : undefined, need: typeof a.need === 'string' ? a.need : undefined })); },
+    aura_docs_check: async (a) => { a = a || {}; return textResult(buildDocsCheck({ library: typeof a.library === 'string' ? a.library : undefined, code_excerpt: typeof a.code_excerpt === 'string' ? a.code_excerpt : undefined, docs_note: str(a.docs_note, 'docs_note') })); },
+  };
+}
+
+return { designHandlers };
+})();
+
+// ---- tools-platform.mjs ----
+const __aura_m25 = (() => {
+const { textResult } = __aura_m4;
+const { bad } = __aura_m21;
+// Module: tools-platform ? icon and version platform handlers.
+
+
+function platformHandlers({ icons, version }) {
+  return {
+    aura_icon: async (a) => { a = a || {}; if (!icons || typeof icons.getIcon !== 'function') { const e = new Error('icons backend not wired'); throw e; }
+      const name = typeof a.name === 'string' ? a.name : bad('name (string) is required — e.g. {name:"bolt"}');
+      const source = a.source === undefined ? undefined : (a.source === 'auto' || a.source === 'fontawesome' || a.source === 'pixel' ? a.source : bad('source must be auto|fontawesome|pixel'));
+      const style = a.style === undefined ? undefined : (a.style === 'auto' || a.style === 'solid' || a.style === 'regular' || a.style === 'brands' ? a.style : bad('style must be auto|solid|regular|brands'));
+      return textResult(await icons.getIcon({ name, source, style })); },
+    aura_version: async () => { if (!version || typeof version.getVersion !== 'function') { const e = new Error('version backend not wired'); throw e; }
+      return textResult(await version.getVersion()); },
+  };
+}
+
+return { platformHandlers };
+})();
+
+// ---- tools-awards.mjs ----
+const __aura_m26 = (() => {
+const { textResult } = __aura_m4;
+const { bad, str, num, bool, awardMode, awardLimit, awardStrArr } = __aura_m21;
+const { awardErr, awardNormalizeSlug, awardValidateHttpUrl, awardFilterUrl, awardSiteUrl, awardElementUrl, awardParseListing, awardParseDetail, awardParseCategories, awardParseElementsSection, awardParseElementPage, awardTokens, awardScoreSites, awardSuggestQueries, awardCompactSite, awardFullSite, awardCompareSites, awardBuildBlueprint, awardSiteIdeas, awardStaticMotion, awardStaticSummary, awardFetchGuardedHtml, AWARD_SECTIONS, AWARD_PARSER_VERSION } = __aura_m16;
+const { AWARD_LIST_LIMIT, AWARD_MOTION_LIMIT_DEFAULT, AWARD_MOTION_LIMIT_MAX, awardBoundDetail } = __aura_m17;
+const { resolveAwwwardsReference, classifyBlueprintReference } = __aura_m10;
+const { cdpBandsFromHtml } = __aura_m18;
+// Module: tools-awards ? award reference, blueprint, visual audit and motion study handlers.
+
+
+
+
+
+
+function awardHandlers({ catalog, awardIndex, awardClient, awardBrowser }) {
+  function awardPoolTruncation(surface, pool) {
+    if (pool.length < AWARD_LIST_LIMIT) return {};
+    let total = null;
+    try { total = awardIndex.getStatus().counts[surface]; } catch { total = null; }
+    if (typeof total !== 'number' || total <= pool.length) return {};
+    return {
+      pool_truncated: true, pool_total: total, pool_limit: pool.length,
+      pool_note: 'local index holds ' + total + ' ' + surface + '; the searchable pool is capped at the first ' + pool.length + ' — narrow filters or rebuild the index',
+    };
+  }
+  function cachedDetailFor(slug) {
+    try { return typeof awardIndex.getDetail === 'function' ? awardIndex.getDetail(slug) : null; } catch { return null; }
+  }
+  function detailUsable(detail) {
+    const technologies = (detail && detail.technologies) || [];
+    return !!(detail && (detail.title || detail.description || (detail.palette || []).length || (technologies.length && !detail.technologiesInferred) || (detail.elements || []).length || (detail.awards || []).length || detail.liveUrl));
+  }
+  async function awardDetailFor(slug, { withStatic = false } = {}) {
+    const norm = awardNormalizeSlug(slug);
+    const cached = awardIndex.getSite(norm);
+    const cachedDetail = cachedDetailFor(norm);
+    const parserStale = !!(cachedDetail && typeof cachedDetail.parserVersion === 'number' && cachedDetail.parserVersion !== AWARD_PARSER_VERSION);
+    const fallback = (liveError) => ({
+      slug: norm,
+      summary: cached,
+      detail: cachedDetail ? cachedDetail.detail : null,
+      detailStatus: cachedDetail ? 'cached' : 'unavailable',
+      detailCapturedAt: cachedDetail ? cachedDetail.capturedAt : null,
+      detailParserVersion: cachedDetail ? cachedDetail.parserVersion ?? null : null,
+      ...(parserStale ? { detailParserStale: true } : {}),
+      liveError,
+    });
+    // Cached full details answer immediately (fast, offline-friendly); only
+    // uncached slugs pay for the polite live fetch + static scan.
+    if (cachedDetail) {
+      return {
+        ...fallback(null),
+        ...(withStatic ? { motion_static: { status: 'skipped-cache-hit', url: cachedDetail.detail?.liveUrl || null, reason: 'cached detail returned without re-running static scan' } } : {}),
+      };
+    }
+    if (!awardClient) return fallback('award client not wired');
+    try {
+      const { html } = await awardClient.getAwardHtml('/sites/' + norm);
+      const parsedDetail = awardParseDetail(html, norm);
+      const cachedTags = cached && Array.isArray(cached.tags) ? cached.tags : [];
+      // Tags vs Technologies consistency (#5): listing tags (WebGL, 3D, …)
+      // exist even when the page has no Technologies section. Backfill from
+      // tags and LABEL it inferred — never present it as parsed section data.
+      if ((!parsedDetail.technologies || !parsedDetail.technologies.length) && cachedTags.length) {
+        parsedDetail.technologies = [...new Set(cachedTags.map((t) => String(t)))].slice(0, 12);
+        parsedDetail.technologiesInferred = true;
+        parsedDetail.technologyEvidence = "inferred from listing tags; page has no Technologies section";
+      }
+      const detail = awardBoundDetail(parsedDetail);
+      if (!detail) throw new Error('live detail parser returned no usable record');
+      if (!detailUsable(detail)) {
+        if (cached) return fallback('live detail returned no usable evidence; kept cached summary');
+        return { slug: norm, summary: cached, detail: null, detailStatus: 'unavailable', detailCapturedAt: null, liveError: 'live detail returned no usable evidence' };
+      }
+      const summary = { slug: norm, title: detail.title || (cached && cached.title) || norm, createdAt: (cached && cached.createdAt) || 0, tags: cachedTags, thumbnailPath: (cached && cached.thumbnailPath) || "", liveUrl: detail.liveUrl || (cached && cached.liveUrl) || null, detailPath: "/sites/" + norm, awards: (detail.awards || []).map((a) => a.title), studio: (cached && cached.studio) || null, source: "awwwards", sourceUrl: detail.sourceUrl || awardSiteUrl(norm) };
+      try { awardIndex.upsertSites([summary]); } catch { /* memory fallback never fails */ }
+      try {
+        const media = awardParseElementsSection(html);
+        if (media && media.length) awardIndex.upsertElements(media.map((m) => ({ slug: 'site-' + norm + '-' + String(m.title || 'element').toLowerCase().replace(/\W+/g, '-').slice(0, 60), title: m.title || 'Element', author: summary.studio || summary.title, builtWith: [], related: [], mediaPath: m.mediaPath, mediaType: String(m.mediaPath).endsWith('.mp4') ? 'video' : 'image', mediaUrl: awardElementUrl(m.mediaPath), category: 'uncategorized', siteSlug: norm, source: 'site', sourceUrl: summary.sourceUrl })));
+      } catch { /* backfill best-effort */ }
+      const capturedAt = new Date().toISOString();
+      try {
+        awardIndex.upsertDetail({ slug: norm, detail, sourceUrl: detail.sourceUrl, capturedAt, parserVersion: AWARD_PARSER_VERSION });
+      } catch { /* detail cache best-effort */ }
+      // Static motion cues (opt-in per caller: one extra bounded fetch).
+      // Recorded studies stay authoritative; static markup is supplementary.
+      let motionStatic = null;
+      if (withStatic && summary.liveUrl) {
+        try { motionStatic = await awardStaticMotion(summary.liveUrl, { timeoutMs: 2500 }); } catch { motionStatic = { status: "unavailable", url: summary.liveUrl, reason: "static scan timed out or failed" }; }
+      }
+      return { slug: norm, summary, detail, detailStatus: 'fetched', detailCapturedAt: capturedAt, detailParserVersion: AWARD_PARSER_VERSION, liveError: null, ...(motionStatic ? { motion_static: motionStatic } : {}) };
+    } catch (e) {
+      if (e && e.code === 'NOT_FOUND' && !cached) throw e;
+      return fallback(String((e && e.message) || e).slice(0, 220));
+    }
+  }
+  async function blueprintCatalogueMatches({ goal, visualDirection, details, explicitAura }) {
+    const auraMatches = explicitAura.map((r) => ({ section: 'reference', componentId: r.componentId, componentTitle: r.componentTitle, pageUrl: r.pageUrl, why: 'explicit Aura reference', explicitReference: true }));
+    let auraUnavailable = null;
+    let sysSlugForScaffold = null;
+    const SECTIONS = AWARD_SECTIONS;
+    try {
+      if (!catalog || typeof catalog.searchCatalog !== 'function') throw new Error('catalogue not wired');
+      // Theme words from the goal ride along so section matches respect dark/light.
+      const themeMatch = (goal + ' ' + (visualDirection || '')).match(/\b(dark|light)\b/i);
+      const themeWord = themeMatch ? themeMatch[1].toLowerCase() : undefined;
+      const seen = new Set(auraMatches.map((m) => String(m.componentId)));
+      const queries = [];
+      for (const sec of SECTIONS) {
+        const refWords = [];
+        for (const d of details) {
+          const toks = awardTokens(((d.detail && d.detail.title) || '') + ' ' + ((d.detail && (d.detail.elements || []).join(' ')) || '')).slice(0, 2);
+          if (toks.length) refWords.push(toks[0]);
+        }
+        const q = [...new Set([sec, ...refWords.slice(0, 1), themeWord].filter(Boolean))].join(' ');
+        queries.push({ section: sec, q });
+      }
+      const sectionResults = await Promise.all(queries.map(async ({ section, q }) => {
+        try {
+          const r = await catalog.searchCatalog('components', { query: q, freeOnly: true, limit: 2, ...(themeWord ? { theme: themeWord } : {}) });
+          return { section, q, items: (r.items || []).slice(0, 1), fallback: r && r.isFallback ? (r.fallback || 'fallback') : null };
+        } catch { return { section, q, items: [], fallback: null }; }
+      }));
+      const fbBySection = {};
+      for (const { section, fallback } of sectionResults) if (fallback && !(section in fbBySection)) fbBySection[section] = fallback;
+      for (const { section, q, items } of sectionResults) {
+        if (auraMatches.length >= 12) break;
+        for (const it of items) {
+          if (!it || it.premium !== false) continue;
+          const key = String(it.id || it.slug);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          auraMatches.push({ section, componentId: it.id ?? it.slug, componentTitle: it.title, pageUrl: it.page_url, why: 'catalogue match for "' + q + '"', matchEvidence: { fallback: fbBySection[section] || null } });
+          break;
+        }
+      }
+      try {
+        const sys = await catalog.searchCatalog('design_systems', { query: goal, limit: 1 });
+        if (sys.items && sys.items[0]) { auraMatches.unshift({ section: 'tokens', componentId: sys.items[0].slug || sys.items[0].id, componentTitle: sys.items[0].title, pageUrl: sys.items[0].page_url, why: 'design-system tokens first' }); sysSlugForScaffold = sys.items[0].slug || sys.items[0].id; }
+      } catch { /* optional */ }
+      const covered = new Set(auraMatches.map((m) => m.section));
+      const uncovered = SECTIONS.filter((s) => !covered.has(s));
+      if (uncovered.length) auraUnavailable = (auraUnavailable ? auraUnavailable + '; ' : '') + 'no free catalogue match for sections: ' + uncovered.join(', ') + ' — build these from tokens + closest matched section';
+      const compCount = auraMatches.filter((m) => m.section !== 'tokens' && !m.explicitReference).length;
+      if (compCount < 3 && catalog && typeof catalog.editorialPicks === 'function') {
+        try {
+          const picks = await catalog.editorialPicks(3);
+          for (const p of (picks || [])) {
+            if (auraMatches.length >= 12) break;
+            if (!p || p.premium !== false) continue;
+            const key = String(p.id || p.slug);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            auraMatches.push({ section: 'general', componentId: p.id ?? p.slug, componentTitle: p.title, pageUrl: p.page_url, why: 'editorial fallback: goal matched nothing directly — human-grade free pick', editorial: true });
+          }
+          if ((picks || []).length) auraUnavailable = (auraUnavailable ? auraUnavailable + '; ' : '') + 'section queries matched thinly — editorial free picks fill the kit (marked editorial:true)';
+        } catch { /* brief stays thin but honest */ }
+      }
+    } catch (e) { auraUnavailable = String((e && e.message) || e).slice(0, 200); }
+    return { auraMatches, auraUnavailable, sysSlugForScaffold };
+  }
+  return {
     aura_award_search: async (a) => { a = a || {}; const mode = awardMode(a.mode, ['sites', 'categories', 'elements', 'motion'], 'mode');
-      const limit = awardLimit(a.limit, 5, 25); const offset = Math.max(0, a.offset ?? 0); const full = a.full === undefined ? false : toolFn_bool(a.full, 'full');
+      const limit = awardLimit(a.limit, 5, 25); const offset = Math.max(0, a.offset ?? 0); const full = a.full === undefined ? false : bool(a.full, 'full');
       if (mode === 'categories') {
         let tax = awardIndex.getTaxonomy();
         let source = 'local-index';
@@ -4488,13 +5583,14 @@ function createHandlers(catalog, icons, version, awardDeps) {
         return textResult({ mode, colors: tax.colors || [], filters: allFilters.slice(offset, offset + limit), filtersTotal: allFilters.length, limit, offset, source, updatedAt: tax.updatedAt || null, note: allFilters.length > limit ? 'filters paged — raise offset for more' : undefined });
       }
       if (mode === 'motion') {
-        const r = awardIndex.searchMotion({ library: toolFn_str(a.library, 'library'), easing: toolFn_str(a.easing, 'easing'), scrollModel: a.scrollModel === undefined ? undefined : String(a.scrollModel), limit });
+        const r = awardIndex.searchMotion({ library: str(a.library, 'library'), easing: str(a.easing, 'easing'), scrollModel: a.scrollModel === undefined ? undefined : String(a.scrollModel), limit });
         if (r.empty) return textResult({ mode, total: 0, items: [], emptyCorpus: true, note: 'no motion studies recorded yet — run aura_motion_study {mode:inspect|record} first' });
         return textResult({ mode, total: r.total, items: r.items, emptyCorpus: false });
       }
       if (mode === 'elements') {
-        const q = toolFn_str(a.query, 'query') || ''; const cat = toolFn_str(a.category, 'category');
-        let pool = awardIndex.listElements(500);
+        const q = str(a.query, 'query') || ''; const cat = str(a.category, 'category');
+        let pool = awardIndex.listElements(AWARD_LIST_LIMIT);
+        const poolInfo = awardPoolTruncation('elements', pool);
         if (!pool.length && awardClient && q) {
           // Honest empty: element gallery needs per-item fetches; point at winners backfill instead of scraping blindly.
           return textResult({ mode, total: 0, items: [], note: 'element corpus is empty; fetch site elements via aura_award_inspect {mode:site_elements} or record new_winners to backfill' });
@@ -4506,22 +5602,23 @@ function createHandlers(catalog, icons, version, awardDeps) {
           items = items.map((e) => { const hay = (String(e.title || '') + ' ' + String(e.author || '') + ' ' + String(e.category || '')).toLowerCase(); let s = 0; for (const t of toks) if (hay.includes(t)) s++; return { e, s }; }).filter((x) => x.s > 0).sort((x, y) => y.s - x.s || String(x.e.title).localeCompare(String(y.e.title))).map((x) => x.e);
         } else items = [...items].sort((x, y) => String(x.title).localeCompare(String(y.title)));
         const page = items.slice(offset, offset + limit).map((e) => ({ slug: e.slug, title: e.title, author: e.author || null, category: e.category || null, mediaUrl: e.mediaUrl || (e.mediaPath ? awardElementUrl(e.mediaPath) : null), mediaType: e.mediaType || null, siteSlug: e.siteSlug || null, sourceUrl: e.sourceUrl || null, evidence: { source: 'awwwards' } }));
-        return textResult({ mode, query: q || null, total: items.length, limit, offset, items: page, ...(page.length ? {} : { suggestions: awardSuggestQueries(q || 'hero', awardIndex.getTaxonomy()) }) });
+        return textResult({ mode, query: q || null, total: items.length, limit, offset, items: page, ...poolInfo, ...(page.length ? {} : { suggestions: awardSuggestQueries(q || 'hero', awardIndex.getTaxonomy()) }) });
       }
       // sites
-      const query = toolFn_str(a.query, 'query') || ''; const slugQ = a.slug === undefined ? undefined : awardNormalizeSlug(a.slug);
-      const tech = toolFn_str(a.technology, 'technology'); const color = toolFn_str(a.color, 'color'); const awardF = a.award; const studio = toolFn_str(a.studio, 'studio');
-      if (awardF !== undefined && !['sotd', 'developer', 'honorable'].includes(awardF)) toolFn_bad('award must be sotd|developer|honorable');
-      if (color !== undefined && !/^#?[0-9a-fA-F]{6}$/.test(color.trim())) toolFn_bad('color must be a hex like #FF5733');
-      let pool = awardIndex.listSites(2000);
+      const query = str(a.query, 'query') || ''; const slugQ = a.slug === undefined ? undefined : resolveAwwwardsReference(a.slug, { tool: 'aura_award_search' }).slug;
+      const tech = str(a.technology, 'technology'); const color = str(a.color, 'color'); const awardF = a.award; const studio = str(a.studio, 'studio');
+      if (awardF !== undefined && !['sotd', 'developer', 'honorable'].includes(awardF)) bad('award must be sotd|developer|honorable');
+      if (color !== undefined && !/^#?[0-9a-fA-F]{6}$/.test(color.trim())) bad('color must be a hex like #FF5733');
+      let pool = awardIndex.listSites(AWARD_LIST_LIMIT);
       let liveError = null, liveRefreshed = false;
       if (!pool.length && awardClient) {
         try {
           const { html } = await awardClient.getAwardHtml(awardFilterUrl({ color: color ? '#' + String(color).replace('#', '') : undefined, tags: a.tags, technology: tech, award: awardF }));
           const parsed = awardParseListing(html);
-          if (parsed.length) { awardIndex.upsertSites(parsed); pool = awardIndex.listSites(2000); liveRefreshed = true; }
+          if (parsed.length) { awardIndex.upsertSites(parsed); pool = awardIndex.listSites(AWARD_LIST_LIMIT); liveRefreshed = true; }
         } catch (e) { liveError = String((e && e.message) || e).slice(0, 220); }
       }
+      const poolInfo = awardPoolTruncation('sites', pool);
       let filtered = pool;
       if (slugQ) filtered = filtered.filter((s) => s.slug === slugQ);
       if (tech) filtered = filtered.filter((s) => (s.tags || []).map((t) => String(t).toLowerCase()).includes(tech.toLowerCase()) || JSON.stringify(s).toLowerCase().includes(tech.toLowerCase()));
@@ -4545,13 +5642,14 @@ function createHandlers(catalog, icons, version, awardDeps) {
       const items = page.map((r, i) => (full && i < enriched.length ? enriched[i] : awardCompactSite(r.s, { score: r.score, reasons: r.reasons })));
       const out = { mode, query: query || null, tokens, total, limit, offset, items, source: liveRefreshed ? 'live' : 'local-index', ...(liveError ? { liveError } : {}),
         ...(full && page.length > FULL_CAP ? { full_enrichment_capped: FULL_CAP, full_note: 'only the first ' + FULL_CAP + ' hits carry full detail (polite-fetch bound); the rest are compact' } : {}),
-        corpusNote: liveRefreshed ? 'local index was empty; seeded from one polite live listing fetch (rebuild the index for depth)' : 'ranked from the local index; rebuild/refresh the index when stale' };
+        corpusNote: liveRefreshed ? 'local index was empty; seeded from one polite live listing fetch (rebuild the index for depth)' : 'ranked from the local index; rebuild/refresh the index when stale',
+        ...poolInfo };
       if (!items.length && !liveError) { out.suggestions = awardSuggestQueries(query || 'portfolio', awardIndex.getTaxonomy()); out.note = 'zero-match (not a failure): try a suggestion'; }
       if (!items.length && liveError) out.note = 'upstream fetch failed; local index also empty — retry later, do not treat as zero-match';
       return textResult(out); },
     aura_award_inspect: async (a) => { a = a || {}; const mode = awardMode(a.mode, ['site_details', 'site_elements', 'element', 'compare_sites'], 'mode');
       if (mode === 'element') {
-        const slug = awardNormalizeSlug(a.elementSlug || toolFn_bad('elementSlug (string) is required'));
+        const slug = awardNormalizeSlug(a.elementSlug || bad('elementSlug (string) is required'));
         let rec = awardIndex.getElement(slug);
         if (!rec && awardClient) {
           try { const { html } = await awardClient.getAwardHtml('/inspiration/' + slug); const parsed = awardParseElementPage(html); if (parsed) { awardIndex.upsertElements([{ ...parsed }]); rec = awardIndex.getElement(slug) || parsed; } } catch (e) { if (e && e.code === 'NOT_FOUND') throw e; }
@@ -4560,9 +5658,9 @@ function createHandlers(catalog, icons, version, awardDeps) {
         return textResult({ mode, element: rec });
       }
       if (mode === 'compare_sites') {
-        const slugs = awardStrArr(a.slugs, 'slugs', 3) || toolFn_bad('slugs (array of 2-3) is required');
-        if (slugs.length < 2) toolFn_bad('compare_sites needs 2-3 slugs');
-        const normed = slugs.map((s) => awardNormalizeSlug(s));
+        const slugs = awardStrArr(a.slugs, 'slugs', 3) || bad('slugs (array of 2-3) is required');
+        if (slugs.length < 2) bad('compare_sites needs 2-3 slugs');
+        const normed = slugs.map((s) => resolveAwwwardsReference(s, { tool: 'aura_award_inspect' }).slug);
         // Concurrent detail fetch (polite 1/s via the client); NOT_FOUND on
         // any ref still throws, other failures stay per-ref unavailable.
         const settled = await Promise.all(normed.map(async (s) => {
@@ -4579,114 +5677,85 @@ function createHandlers(catalog, icons, version, awardDeps) {
         const cmp = awardCompareSites(entries);
         return textResult({ mode, compared: cmp.per, shared: { technology: cmp.sharedTech, technologyFamilies: cmp.sharedTechFamilies, elements: cmp.sharedElements, elementKeywords: cmp.sharedElementKeywords, palette: cmp.sharedPalette, luminanceBands: cmp.sharedBands }, directionHints: cmp.directionHints, gaps: cmp.per.flatMap((p) => p.gaps.map((g) => p.slug + ': ' + g)), note: 'missing fields are unknown evidence, not negative proof' });
       }
-      const slug = awardNormalizeSlug(a.slug || toolFn_bad('slug (string) is required'));
+      const slug = resolveAwwwardsReference(a.slug || bad('slug (string) is required'), { tool: 'aura_award_inspect' }).slug;
       const d = await awardDetailFor(slug, { withStatic: true });
       if (!d.summary && !d.detail) { const e = new Error('site not found: ' + slug); e.code = 'NOT_FOUND'; throw e; }
       if (mode === 'site_details') {
         let motion = null;
         try { const mr = awardIndex.searchMotion({ limit: 25 }); motion = (mr.items || []).find((m) => String(m.url || '').toLowerCase().includes(slug)) || null; } catch { motion = null; }
-        return textResult({ mode, slug, summary: d.summary ? awardCompactSite(d.summary, null) : null, detail: d.detail, ideas: awardSiteIdeas(d.detail), ideas_contract: '0-6 ideas by held evidence (1 on thin evidence is valid); every idea is status:suggested with an observed basis, never stated fact', motion: motion || null, motion_static: d.motion_static || null, evidence: { detail: d.detail ? d.detailStatus : 'unavailable', motion: motion ? 'cached' : 'unavailable', motion_static: d.motion_static ? d.motion_static.status : 'unavailable', ...(d.liveError ? { liveError: d.liveError } : {}) } });
+        return textResult({ mode, slug, summary: d.summary ? awardCompactSite(d.summary, null) : null, detail: d.detail, ideas: awardSiteIdeas(d.detail), ideas_contract: '0-6 ideas by held evidence (1 on thin evidence is valid); every idea is status:suggested with an observed basis, never stated fact', motion: motion || null, motion_static: d.motion_static || null, evidence: { detail: d.detail ? d.detailStatus : 'unavailable', ...(d.detailCapturedAt ? { detailCapturedAt: d.detailCapturedAt } : {}), ...(d.detailParserVersion !== undefined ? { detailParserVersion: d.detailParserVersion } : {}), ...(d.detailParserStale ? { detailParserStale: true } : {}), motion: motion ? 'cached' : 'unavailable', motion_static: d.motion_static ? d.motion_static.status : 'unavailable', ...(d.liveError ? { liveError: d.liveError } : {}) }, detail_provenance: d.detail ? { status: d.detailStatus, capturedAt: d.detailCapturedAt || null, sourceUrl: d.detail.sourceUrl || null, parserVersion: d.detailParserVersion ?? null, ...(d.detailParserStale ? { detailParserStale: true } : {}), ...(d.liveError ? { liveError: d.liveError } : {}) } : null });
       }
       // site_elements
       let elements = [];
+      let poolInfo = {};
       if (d.detail && d.detail.elements) {
         const media = awardParseElementsSection((await (async () => { try { const r = await awardClient.getAwardHtml('/sites/' + slug); return r.html; } catch { return ''; } })())) || [];
         elements = (media.length ? media : d.detail.elements.map((t) => ({ title: t, mediaPath: null }))).map((m) => ({ title: m.title, mediaUrl: m.mediaPath ? awardElementUrl(m.mediaPath) : null, mediaType: m.mediaPath ? (String(m.mediaPath).endsWith('.mp4') ? 'video' : 'image') : null, siteSlug: slug, sourceUrl: awardSiteUrl(slug), evidence: { source: 'awwwards' } }));
       } else {
-        const pool = awardIndex.listElements(500).filter((e) => e.siteSlug === slug);
+        const allElements = awardIndex.listElements(AWARD_LIST_LIMIT);
+        const pool = allElements.filter((e) => e.siteSlug === slug);
         elements = pool.map((e) => ({ title: e.title, mediaUrl: e.mediaUrl || (e.mediaPath ? awardElementUrl(e.mediaPath) : null), mediaType: e.mediaType, siteSlug: slug, sourceUrl: e.sourceUrl || awardSiteUrl(slug), evidence: { source: 'awwwards' } }));
+        poolInfo = awardPoolTruncation('elements', allElements);
       }
-      return textResult({ mode, slug, sourceUrl: awardSiteUrl(slug), elements, ...(elements.length ? {} : { note: 'no Elements section on this page (legitimate empty) or detail unavailable' }) }); },
-    aura_design_blueprint: async (a) => { a = a || {}; const goal = typeof a.goal === 'string' ? a.goal.trim() : toolFn_bad('goal (string) is required');
-      if (!goal) toolFn_bad('goal (string) is required');
-      const refs = awardStrArr(a.references, 'references', 5) || toolFn_bad('references (array of 2-5 slugs) is required');
-      if (refs.length < 2 || refs.length > 5) toolFn_bad('references must hold 2-5 slugs — got ' + refs.length);
-      const normed = refs.map((s) => awardNormalizeSlug(s));
-      const technology = toolFn_str(a.technology, 'technology'); const visualDirection = toolFn_str(a.visualDirection, 'visualDirection'); const responsive = toolFn_str(a.responsive, 'responsive');
+      return textResult({ mode, slug, sourceUrl: awardSiteUrl(slug), elements, ...poolInfo, ...(elements.length ? {} : { note: 'no Elements section on this page (legitimate empty) or detail unavailable' }) }); },
+    aura_design_blueprint: async (a) => { a = a || {}; const goal = typeof a.goal === 'string' ? a.goal.trim() : bad('goal (string) is required');
+      if (!goal) bad('goal (string) is required');
+      const refs = awardStrArr(a.references, 'references', 5) || bad('references (array of 1-5 Aura/Awwwards references) is required');
+      if (refs.length < 1 || refs.length > 5) bad('references must hold 1-5 Aura/Awwwards references — got ' + refs.length);
+      const technology = str(a.technology, 'technology'); const visualDirection = str(a.visualDirection, 'visualDirection'); const responsive = str(a.responsive, 'responsive');
       const constraints = Array.isArray(a.constraints) ? a.constraints.filter((c) => typeof c === 'string').map((c) => c.slice(0, 200)).slice(0, 8) : [];
-      const includeStructure = a.includeStructure === undefined ? false : toolFn_bool(a.includeStructure, 'includeStructure');
-      const details = (await Promise.all(normed.map(async (s) => {
-        try { return await awardDetailFor(s, { withStatic: true }); }
-        catch (e) {
-          if (e && e.code === 'NOT_FOUND') throw e;
-          return { slug: s, summary: awardIndex.getSite(s), detail: null, detailStatus: 'unavailable', liveError: String((e && e.message) || e).slice(0, 160) };
-        }
-      })));
-      // Aura catalogue matches (real rows only; failures stay unavailable).
-      // One query PER proposed section so every section gets a candidate —
-      // theme words from the goal ride along (dark/light re-rank server-side).
-      const auraMatches = []; let auraUnavailable = null; let sysSlugForScaffold = null;
-      const SECTIONS = AWARD_SECTIONS;
-      try {
-        if (!catalog || typeof catalog.searchCatalog !== 'function') throw new Error('catalogue not wired');
-        // Test the combined text, then extract from the same combined text.
-        // (Testing goal+visualDirection but matching goal alone null-dereferenced
-        // whenever the theme word appeared only in visualDirection.)
-        const themeMatch = (goal + ' ' + (visualDirection || '')).match(/\b(dark|light)\b/i);
-        const themeWord = themeMatch ? themeMatch[1].toLowerCase() : undefined;
-        const seen = new Set();
-        const queries = [];
-        for (const sec of SECTIONS) {
-          const refWords = [];
-          for (const d of details) {
-            const toks = awardTokens(((d.detail && d.detail.title) || '') + ' ' + ((d.detail && (d.detail.elements || []).join(' ')) || '')).slice(0, 2);
-            if (toks.length) refWords.push(toks[0]);
-          }
-          const q = [...new Set([sec, ...refWords.slice(0, 1), themeWord].filter(Boolean))].join(' ');
-          queries.push({ section: sec, q });
-        }
-        // Section queries run concurrently (catalogue coalesces + caches);
-        // results re-assemble in section order with duplicate ids collapsed.
-        const sectionResults = await Promise.all(queries.map(async ({ section, q }) => {
-          try {
-            const r = await catalog.searchCatalog('components', { query: q, freeOnly: true, limit: 2, ...(themeWord ? { theme: themeWord } : {}) });
-            return { section, q, items: (r.items || []).slice(0, 1), fallback: r && r.isFallback ? (r.fallback || 'fallback') : null };
-          } catch { return { section, q, items: [], fallback: null }; }
-        }));
-        const fbBySection = {};
-        for (const { section, fallback } of sectionResults) if (fallback && !(section in fbBySection)) fbBySection[section] = fallback;
-        for (const { section, q, items } of sectionResults) {
-          if (auraMatches.length >= 12) break;
-          for (const it of items) {
-            if (!it || it.premium !== false) continue;
-            const key = String(it.id || it.slug);
-            if (seen.has(key)) continue;
-            seen.add(key);
-            auraMatches.push({ section, componentId: it.id ?? it.slug, componentTitle: it.title, pageUrl: it.page_url, why: 'catalogue match for "' + q + '"', matchEvidence: { fallback: fbBySection[section] || null } });
-            break;
-          }
-        }
+      const includeStructure = a.includeStructure === undefined ? false : bool(a.includeStructure, 'includeStructure');
+      const classified = await Promise.all(refs.map((raw) => classifyBlueprintReference(raw, { catalog })));
+      const unresolvedAura = classified.find((c) => c.kind === 'aura_component' && c.status !== 'resolved-catalog');
+      if (unresolvedAura) {
+        throw bad("reference '" + unresolvedAura.input.slice(0, 120) + "' could not be resolved as an Aura component" + (unresolvedAura.note ? " (" + unresolvedAura.note + ")" : "") + "; pass a valid Aura component id/slug/URL (use an aura: prefix for lowercase Aura slugs). No Awwwards URL was created.");
+      }
+      const resolved = await Promise.all(classified.map(async (c) => {
+        if (c.kind !== 'awwwards') return c;
         try {
-          const sys = await catalog.searchCatalog('design_systems', { query: goal, limit: 1 });
-          if (sys.items && sys.items[0]) { auraMatches.unshift({ section: 'tokens', componentId: sys.items[0].slug || sys.items[0].id, componentTitle: sys.items[0].title, pageUrl: sys.items[0].page_url, why: 'design-system tokens first' }); sysSlugForScaffold = sys.items[0].slug || sys.items[0].id; }
-        } catch { /* optional */ }
-        const covered = new Set(auraMatches.map((m) => m.section));
-        const uncovered = SECTIONS.filter((s) => !covered.has(s));
-        if (uncovered.length) auraUnavailable = (auraUnavailable ? auraUnavailable + '; ' : '') + 'no free catalogue match for sections: ' + uncovered.join(', ') + ' — build these from tokens + closest matched section';
-        // Weak-consensus fallback: fewer than 3 component matches is not an
-        // actionable brief. Fill from human-grade editorial picks, LABELED as
-        // such (editorial:true) — never silently presented as query matches.
-        const compCount = auraMatches.filter((m) => m.section !== 'tokens').length;
-        if (compCount < 3 && catalog && typeof catalog.editorialPicks === 'function') {
-          try {
-            const picks = await catalog.editorialPicks(3);
-            for (const p of (picks || [])) {
-              if (auraMatches.length >= 12) break;
-              if (!p || p.premium !== false) continue;
-              const key = String(p.id || p.slug);
-              if (seen.has(key)) continue;
-              seen.add(key);
-              auraMatches.push({ section: 'general', componentId: p.id ?? p.slug, componentTitle: p.title, pageUrl: p.page_url, why: 'editorial fallback: goal matched nothing directly — human-grade free pick', editorial: true });
-            }
-            if ((picks || []).length) auraUnavailable = (auraUnavailable ? auraUnavailable + '; ' : '') + 'section queries matched thinly — editorial free picks fill the kit (marked editorial:true)';
-          } catch { /* brief stays thin but honest */ }
+          const d = await awardDetailFor(c.slug, { withStatic: true });
+          const sourceUrl = (d.detail && d.detail.sourceUrl) || (d.summary && d.summary.sourceUrl) || (d.detail || d.summary ? awardSiteUrl(c.slug) : null);
+          const status = d.detailStatus === 'fetched' ? 'resolved-live' : (d.detail ? 'cached' : (d.summary ? 'cached-summary' : 'unavailable'));
+          return { ...c, slug: c.slug, status, sourceUrl, detailStatus: d.detailStatus, capturedAt: d.detailCapturedAt || null, parserStale: d.detailParserStale === true, liveError: d.liveError || null, detailData: d };
+        } catch (e) {
+          if (e && e.code === 'NOT_FOUND') throw e;
+          const liveError = String((e && e.message) || e).slice(0, 160);
+          return { ...c, slug: c.slug, status: 'unavailable', sourceUrl: null, detailStatus: 'unavailable', capturedAt: null, liveError, detailData: { slug: c.slug, summary: awardIndex.getSite(c.slug), detail: null, detailStatus: 'unavailable', liveError } };
         }
-      } catch (e) { auraUnavailable = String((e && e.message) || e).slice(0, 200); }
+      }));
+      const referencesResolution = resolved.map((r) => {
+        if (r.kind === 'aura_component') {
+          return {
+            input: r.input,
+            kind: r.kind,
+            status: r.status,
+            ...(r.componentId !== undefined ? { componentId: r.componentId } : {}),
+            ...(r.componentTitle ? { componentTitle: r.componentTitle } : {}),
+            ...(r.pageUrl ? { sourceUrl: r.pageUrl } : {}),
+            ...(r.note ? { note: r.note } : {}),
+          };
+        }
+        return {
+          input: r.input,
+          kind: 'awwwards',
+          slug: r.slug,
+          status: r.status,
+          ...(r.sourceUrl ? { sourceUrl: r.sourceUrl } : {}),
+          ...(r.detailStatus ? { detailStatus: r.detailStatus } : {}),
+          ...(r.capturedAt ? { capturedAt: r.capturedAt } : {}),
+          ...(r.parserStale ? { detailParserStale: true } : {}),
+          ...(r.liveError ? { liveError: r.liveError } : {}),
+        };
+      });
+      const awardSlugs = resolved.filter((r) => r.kind === 'awwwards').map((r) => r.slug);
+      const details = resolved.filter((r) => r.kind === 'awwwards').map((r) => r.detailData);
+      const explicitAura = resolved.filter((r) => r.kind === 'aura_component' && r.status === 'resolved-catalog');
+      const { auraMatches, auraUnavailable, sysSlugForScaffold } = await blueprintCatalogueMatches({ goal, visualDirection, details, explicitAura });
       let structureNotes = null;
       if (includeStructure) {
         if (!awardBrowser) structureNotes = 'structure not captured: browser unavailable (install Chrome or set AURA_CHROME_PATH)';
         else {
-          const parts = await Promise.all(normed.slice(0, 3).map(async (s) => {
+          const parts = await Promise.all(awardSlugs.slice(0, 3).map(async (s) => {
             const d = details.find((x) => x.slug === s);
             const live = d && d.detail && d.detail.liveUrl;
             if (!live) return s + ': no live URL in evidence';
@@ -4701,6 +5770,9 @@ function createHandlers(catalog, icons, version, awardDeps) {
       for (const d of details) {
         if (!d.detail) gaps.push(d.slug + ': reference detail unavailable' + (d.liveError ? ' (' + d.liveError + ')' : ''));
       }
+      for (const r of referencesResolution) {
+        if (r.kind === 'aura_component' && r.status !== 'resolved-catalog') gaps.push(r.input + ': ' + (r.note || 'Aura reference unresolved'));
+      }
       const staticCues = [];
       for (const d of details) {
         const line = awardStaticSummary(d.slug, d.motion_static);
@@ -4709,7 +5781,7 @@ function createHandlers(catalog, icons, version, awardDeps) {
       let motionRecorded = false;
       try {
         const mr = awardIndex.searchMotion({ limit: 25 });
-        const hits = (mr.items || []).filter((m) => normed.some((s) => String(m.url || '').toLowerCase().includes(s)));
+        const hits = (mr.items || []).filter((m) => awardSlugs.some((s) => String(m.url || '').toLowerCase().includes(s)));
         if (hits.length) { motionRecorded = true; motionNotes = 'Recorded motion for ' + hits.map((h) => h.url).join(', ') + ': prefer ' + hits.map((h) => (h.stack && h.stack.libs || []).join('+') || 'css').join('; '); }
         else {
           if (staticCues.length) motionNotes = 'Static markup cues (NOT runtime observation — record a study for trigger counts/easing): ' + staticCues.join(' | ');
@@ -4722,7 +5794,7 @@ function createHandlers(catalog, icons, version, awardDeps) {
       // PROPOSED tokens (never presented as observed ref evidence), mapped
       // against the refs' observed luminance bands.
       const requestedPalette = [...new Set([...String(goal + ' ' + (visualDirection || '')).matchAll(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g)].map((m) => { const h = m[1]; return '#' + (h.length === 3 ? h.split('').map((c) => c + c).join('') : h).toUpperCase(); }))].slice(0, 6);
-      const built = awardBuildBlueprint({ goal, refs: normed, details, auraMatches, structureNotes, motionNotes, motionRecorded, constraints, technology, visualDirection, responsive, requestedPalette, gaps });
+      const built = awardBuildBlueprint({ goal, refs: awardSlugs, details, auraMatches, referenceReport: referencesResolution, structureNotes, motionNotes, motionRecorded, constraints, technology, visualDirection, responsive, requestedPalette, gaps });
       // next_calls: immediately executable follow-ups built ONLY from real
       // ids/urls gathered above — the agent acts without another search round.
       const compMatches = auraMatches.filter((m) => m.section !== 'tokens' && !m.editorial).slice(0, 3);
@@ -4733,13 +5805,13 @@ function createHandlers(catalog, icons, version, awardDeps) {
         if (d.detail && d.detail.liveUrl) nextCalls.push({ tool: 'aura_motion_study', arguments: { mode: 'inspect', url: d.detail.liveUrl }, why: 'record real motion evidence for ' + d.slug + ' before animating' });
         if (nextCalls.length >= 6) break;
       }
-      return textResult({ goal, references: normed, markdown: built.markdown, spec: built.spec, auraEvidence: auraMatches.length ? { matched: auraMatches.length, sectionsCovered: [...new Set(auraMatches.map((m) => m.section))] } : { matched: 0, unavailable: auraUnavailable || 'catalogue lookup failed or matched nothing' }, next_calls: nextCalls, license_note: 'Reference design belongs to its creators (see sourceUrl per ref); Aura matches are all-rights-reserved per Aura Terms §4 — adapt patterns, never copy source.' }); },
+      return textResult({ goal, references: awardSlugs, references_resolution: referencesResolution, markdown: built.markdown, spec: built.spec, auraEvidence: auraMatches.length ? { matched: auraMatches.length, sectionsCovered: [...new Set(auraMatches.map((m) => m.section))], ...(auraUnavailable ? { unavailable: auraUnavailable } : {}) } : { matched: 0, unavailable: auraUnavailable || 'catalogue lookup failed or matched nothing' }, next_calls: nextCalls, license_note: 'Reference design belongs to its creators (see sourceUrl per ref); Aura matches are all-rights-reserved per Aura Terms §4 — adapt patterns, never copy source.' }); },
     aura_visual_audit: async (a) => { a = a || {}; const mode = awardMode(a.mode, ['capture', 'structure', 'responsive', 'compare'], 'mode');
       const viewport = a.viewport === undefined ? 'desktop' : awardMode(a.viewport, ['desktop', 'mobile'], 'viewport');
       const waitStrategy = a.waitStrategy === undefined ? 'load' : awardMode(a.waitStrategy, ['load', 'networkidle'], 'waitStrategy');
-      const settleMs = a.settleMs === undefined ? 1500 : toolFn_num(a.settleMs, 'settleMs');
-      if (typeof settleMs !== 'number' || settleMs < 0 || settleMs > 8000) toolFn_bad('settleMs must be 0-8000');
-      const allowLocal = a.allowLocal === undefined ? false : toolFn_bool(a.allowLocal, 'allowLocal');
+      const settleMs = a.settleMs === undefined ? 1500 : num(a.settleMs, 'settleMs');
+      if (typeof settleMs !== 'number' || settleMs < 0 || settleMs > 8000) bad('settleMs must be 0-8000');
+      const allowLocal = a.allowLocal === undefined ? false : bool(a.allowLocal, 'allowLocal');
       // Local-file audit (P0-2): a file:// build path or plain local path is
       // readable WITHOUT a browser when allowLocal:true — parsed as labeled
       // static-html estimates (source:local-file). Screenshots still need http.
@@ -4752,8 +5824,8 @@ function createHandlers(catalog, icons, version, awardDeps) {
           fs = g.call(globalThis.process, "node:fs"); path = g.call(globalThis.process, "node:path");
         } catch { const e = new Error('local file audit needs Node 22+'); e.code = 'UNSUPPORTED_OPERATION'; throw e; }
         let file = String(raw);
-        if (/^file:\/\//i.test(file)) { try { file = new URL(file).pathname; } catch { toolFn_bad(label + ' is not a readable file URL'); } if (/^\/[A-Za-z]:\//.test(file)) file = file.slice(1); }
-        if (/[\0]/.test(file) || file.length > 1000) toolFn_bad(label + ' is not a readable local file');
+        if (/^file:\/\//i.test(file)) { try { file = new URL(file).pathname; } catch { bad(label + ' is not a readable file URL'); } if (/^\/[A-Za-z]:\//.test(file)) file = file.slice(1); }
+        if (/[\0]/.test(file) || file.length > 1000) bad(label + ' is not a readable local file');
         let html;
         try { html = fs.readFileSync(file, "utf8"); }
         catch { const e = new Error(label + ' not found or unreadable: ' + String(file).slice(0, 160)); e.code = 'NOT_FOUND'; throw e; }
@@ -4798,8 +5870,8 @@ function createHandlers(catalog, icons, version, awardDeps) {
         return cdpBandsFromHtml(html, target);
       };
       if (mode === 'capture') {
-        if (typeof a.url === 'string' && isLocalInput(a.url) && !/^https?:\/\//i.test(a.url)) toolFn_bad('capture needs an http(s) URL — screenshots require a browser navigating a served page. Serve the build (e.g. npx serve) and pass its http://127.0.0.1:PORT URL with allowLocal:true.');
-        const target = awardValidateHttpUrl(a.url || toolFn_bad('url (string) is required'), { allowLocal });
+        if (typeof a.url === 'string' && isLocalInput(a.url) && !/^https?:\/\//i.test(a.url)) bad('capture needs an http(s) URL — screenshots require a browser navigating a served page. Serve the build (e.g. npx serve) and pass its http://127.0.0.1:PORT URL with allowLocal:true.');
+        const target = awardValidateHttpUrl(a.url || bad('url (string) is required'), { allowLocal });
         if (!awardBrowser) throw awardErr('BROWSER_UNAVAILABLE', 'capture needs Chrome: install it or set AURA_CHROME_PATH. Fallback: aura_visual_audit {mode:structure} estimates sections from static HTML without a browser.');
         try { return textResult(await awardBrowser.capture(target, { viewport, waitStrategy, settleMs, allowLocal })); }
         catch (e) {
@@ -4808,17 +5880,17 @@ function createHandlers(catalog, icons, version, awardDeps) {
         }
       }
       if (mode === 'structure') {
-        const raw = a.url || toolFn_bad('url (string) is required');
+        const raw = a.url || bad('url (string) is required');
         const target = isLocalInput(raw) ? raw : awardValidateHttpUrl(raw, { allowLocal });
         return textResult({ mode, ...(await structureOf(target, 'url')) });
       }
       if (mode === 'responsive') {
-        const raw = a.url || toolFn_bad('url (string) is required');
+        const raw = a.url || bad('url (string) is required');
         const target = isLocalInput(raw) ? raw : awardValidateHttpUrl(raw, { allowLocal });
         const requested = a.viewports === undefined ? [320, 360, 390, 768, 1024, 1280, 1440] : a.viewports;
         if (!Array.isArray(requested) || requested.length < 1 || requested.length > 7
           || requested.some((w) => !Number.isInteger(w) || w < 320 || w > 1920)) {
-          toolFn_bad('viewports must contain 1-7 integer widths from 320 to 1920');
+          bad('viewports must contain 1-7 integer widths from 320 to 1920');
         }
         const widths = [...new Set(requested)];
         const results = [];
@@ -4902,8 +5974,8 @@ function createHandlers(catalog, icons, version, awardDeps) {
           ],
         });
       }
-      const rawRef = a.referenceUrl || toolFn_bad('referenceUrl (string) is required');
-      const rawBuild = a.buildUrl || toolFn_bad('buildUrl (string) is required');
+      const rawRef = a.referenceUrl || bad('referenceUrl (string) is required');
+      const rawBuild = a.buildUrl || bad('buildUrl (string) is required');
       const normRef = isLocalInput(rawRef) ? rawRef : awardValidateHttpUrl(rawRef, { allowLocal });
       const normBuild = isLocalInput(rawBuild) ? rawBuild : awardValidateHttpUrl(rawBuild, { allowLocal });
       const [rs, bs] = await Promise.all([structureOf(normRef, 'referenceUrl'), structureOf(normBuild, 'buildUrl')]);
@@ -4922,23 +5994,23 @@ function createHandlers(catalog, icons, version, awardDeps) {
       return textResult({ mode, reference: rs, build: bs, mismatches, manualJudgment: ['imagery tone and spacing rhythm need human eyes', 'motion/interaction parity is not covered here — see aura_motion_study'], metrics: { refBands: rs.bands.length, buildBands: bs.bands.length }, sources: [rs.source, bs.source], ...((rs.source !== 'live-dom' || bs.source !== 'live-dom') ? { estimateNote: 'one or both sides are layout estimates (no measured offsets) — counts/order still comparable, heights are not' } : {}) }); },
     aura_motion_study: async (a) => { a = a || {}; const mode = awardMode(a.mode, ['inspect', 'record', 'search'], 'mode');
       if (mode === 'search') {
-        const r = awardIndex.searchMotion({ library: toolFn_str(a.library, 'library'), easing: toolFn_str(a.easing, 'easing'), scrollModel: a.scrollModel === undefined ? undefined : String(a.scrollModel), limit: awardLimit(a.frames, 10, 25) });
+        const r = awardIndex.searchMotion({ library: str(a.library, 'library'), easing: str(a.easing, 'easing'), scrollModel: a.scrollModel === undefined ? undefined : String(a.scrollModel), limit: awardLimit(a.frames, AWARD_MOTION_LIMIT_DEFAULT, AWARD_MOTION_LIMIT_MAX) });
         if (r.empty) return textResult({ mode, total: 0, items: [], emptyCorpus: true, note: 'no motion studies stored yet' });
         return textResult({ mode, total: r.total, items: r.items, emptyCorpus: false });
       }
-      const allowLocal = a.allowLocal === undefined ? false : toolFn_bool(a.allowLocal, 'allowLocal');
+      const allowLocal = a.allowLocal === undefined ? false : bool(a.allowLocal, 'allowLocal');
       const viewport = a.viewport === undefined ? 'desktop' : awardMode(a.viewport, ['desktop', 'mobile'], 'viewport');
-      const target = awardValidateHttpUrl(a.url || toolFn_bad('url (string) is required'), { allowLocal });
+      const target = awardValidateHttpUrl(a.url || bad('url (string) is required'), { allowLocal });
       if (!awardBrowser) throw awardErr('BROWSER_UNAVAILABLE', 'motion ' + mode + ' needs Chrome: install it or set AURA_CHROME_PATH. Fallback motion plan (generic, NOT observed): entrances <500ms ease-out; scroll reveals via IntersectionObserver; hover 1.03 + shadow; easing ease-out/cubic-bezier(.22,1,.36,1); prefers-reduced-motion disables parallax/scrub. aura_motion_study {mode:search} still queries stored studies.');
       if (mode === 'inspect') {
         const study = await awardBrowser.motionInspect(target, { viewport, allowLocal });
         try { awardIndex.recordMotion(study); } catch { /* memory fallback never fails */ }
         return textResult({ mode, study });
       }
-      const frames = a.frames === undefined ? 8 : toolFn_num(a.frames, 'frames');
-      if (typeof frames !== 'number' || frames < 2 || frames > 16) toolFn_bad('frames must be 2-16');
-      const durationMs = a.durationMs === undefined ? 12000 : toolFn_num(a.durationMs, 'durationMs');
-      if (typeof durationMs !== 'number' || durationMs < 4000 || durationMs > 30000) toolFn_bad('durationMs must be 4000-30000');
+      const frames = a.frames === undefined ? 8 : num(a.frames, 'frames');
+      if (typeof frames !== 'number' || frames < 2 || frames > 16) bad('frames must be 2-16');
+      const durationMs = a.durationMs === undefined ? 12000 : num(a.durationMs, 'durationMs');
+      if (typeof durationMs !== 'number' || durationMs < 4000 || durationMs > 30000) bad('durationMs must be 4000-30000');
       const rec = await awardBrowser.recordFrames(target, { frames: Math.floor(frames), viewport, allowLocal, durationMs: Math.floor(durationMs) });
       if (rec.study) { try { awardIndex.recordMotion(rec.study); } catch { /* ignore */ } }
       let video = null, videoAvailable = false, videoHint = null;
@@ -4953,13 +6025,15 @@ function createHandlers(catalog, icons, version, awardDeps) {
       if (action === 'watch_list') return textResult({ action, watches: awardIndex.watchList() });
       if (action === 'watch_add') {
         const kind = awardMode(a.kind, ['studio', 'tag', 'url'], 'kind');
-        if (typeof a.pattern !== 'string' || !a.pattern.trim()) toolFn_bad('pattern (string) is required');
-        return textResult({ action, watch: awardIndex.watchAdd({ kind, pattern: a.pattern, award: a.award }) });
+        if (typeof a.pattern !== 'string' || !a.pattern.trim()) bad('pattern (string) is required');
+        const pattern = kind === 'url' ? resolveAwwwardsReference(a.pattern, { tool: 'aura_award_index' }).slug : a.pattern;
+        return textResult({ action, watch: awardIndex.watchAdd({ kind, pattern, award: a.award }) });
       }
       if (action === 'watch_remove') {
         const kind = awardMode(a.kind, ['studio', 'tag', 'url'], 'kind');
-        if (typeof a.pattern !== 'string' || !a.pattern.trim()) toolFn_bad('pattern (string) is required');
-        return textResult({ action, ...awardIndex.watchRemove({ kind, pattern: a.pattern }) });
+        if (typeof a.pattern !== 'string' || !a.pattern.trim()) bad('pattern (string) is required');
+        const pattern = kind === 'url' ? resolveAwwwardsReference(a.pattern, { tool: 'aura_award_index' }).slug : a.pattern;
+        return textResult({ action, ...awardIndex.watchRemove({ kind, pattern }) });
       }
       if (action === 'new_winners') {
         if (!awardClient) throw awardErr('UNSUPPORTED_OPERATION', 'new_winners needs an award client (server wiring)');
@@ -4972,8 +6046,8 @@ function createHandlers(catalog, icons, version, awardDeps) {
         return textResult({ action, ...r, watchDeltas: deltas, ...(seeded.length ? { watchBaselineSeeded: seeded, watchBaselineNote: 'first check for these watches seeded their baseline silently — future deltas report newly indexed matches only' } : {}) });
       }
       if (!awardClient) throw awardErr('UNSUPPORTED_OPERATION', action + ' needs an award client (server wiring)');
-      const maxPages = a.maxPages === undefined ? 5 : toolFn_num(a.maxPages, 'maxPages');
-      if (typeof maxPages !== 'number' || maxPages < 1 || maxPages > 20) toolFn_bad('maxPages must be 1-20 (bounded crawl per call; resume for more)');
+      const maxPages = a.maxPages === undefined ? 5 : num(a.maxPages, 'maxPages');
+      if (typeof maxPages !== 'number' || maxPages < 1 || maxPages > 20) bad('maxPages must be 1-20 (bounded crawl per call; resume for more)');
       // Bounded crawl: the index layer owns the plan; maxPages caps fetches
       // THIS call so a plan advances across calls instead of re-crawling the
       // same prefix. No tag slicing here — the stored plan defines the pages.
@@ -4981,11 +6055,72 @@ function createHandlers(catalog, icons, version, awardDeps) {
       const r = action === 'refresh' ? await awardIndex.refresh(args) : action === 'resume' ? await awardIndex.resume(args) : await awardIndex.rebuild(args);
       return textResult({ action, ...r, note: r.note || 'page budget reached; call resume to continue the same plan' }); },
   };
-};
+}
+
+return { awardHandlers };
+})();
+
+// ---- tools.mjs ----
+const __aura_m27 = (() => {
+const { createMemoryAwardIndex } = __aura_m17;
+const { catalogHandlers } = __aura_m23;
+const { designHandlers } = __aura_m24;
+const { platformHandlers } = __aura_m25;
+const { awardHandlers } = __aura_m26;
+const { TOOL_DEFS } = __aura_m22;
+// Module: tools ? thin tool-family registry. Each family owns its handlers;
+// shared argument validation lives in tool-validation and the stable contract
+// in tool-defs. Award wiring defaults to the canonical in-memory index.
+
+
+
+
+
+
+
+
+function createHandlers(catalog, icons, version, awardDeps) {
+  // Automatic update notice: every aura_status carries the cached version
+  // verdict (hourly npm re-check), so agents learn about updates unprompted.
+  const versionNote = async () => {
+    try {
+      if (version && typeof version.getVersion === "function") return await version.getVersion();
+    } catch { /* status must never fail on version check */ }
+    return null;
+  };
+  // Award subsystem deps (optional for old callers): client (live fetch),
+  // index (persistent JSON store), browser (native CDP). Missing pieces stay
+  // honest: local-empty results + unavailable notes, never invented data.
+  const awardClient = (awardDeps && awardDeps.awardClient) || null;
+  const awardBrowser = (awardDeps && awardDeps.browser) || null;
+  const awardIndex = (awardDeps && awardDeps.awardIndex) || createMemoryAwardIndex();
+  return {
+    ...catalogHandlers({ catalog, versionNote }),
+    ...designHandlers(),
+    ...platformHandlers({ icons, version }),
+    ...awardHandlers({ catalog, awardIndex, awardClient, awardBrowser }),
+  };
+}
+
+return { TOOL_DEFS, createHandlers };
+})();
 
 // ---- server.mjs (main) ----
+const __aura_server = (() => {
+const { loadConfig } = __aura_m1;
+const { createFetcher } = __aura_m2;
+const { createCatalog } = __aura_m3;
+const { createSession, SERVER_INFO } = __aura_m4;
+const { TOOL_DEFS, createHandlers } = __aura_m27;
+const { facets } = __aura_m5;
+const { createIcons } = __aura_m6;
+const { createVersion } = __aura_m7;
+const { createAwardClient } = __aura_m16;
+const { createAwardIndex } = __aura_m17;
+const { createBrowserAdapter } = __aura_m18;
 // Module: server — composition root. Wires config -> fetcher -> catalog ->
 // tools -> protocol session over stdio. Only framing + wiring lives here.
+
 
 
 
@@ -5065,3 +6200,5 @@ async function boot() {
   paint(SERVER_INFO.name + " v" + SERVER_INFO.version + " running — " + TOOL_DEFS.length + " tools on stdio");
 }
 boot();
+
+})();
