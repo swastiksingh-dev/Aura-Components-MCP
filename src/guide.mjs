@@ -343,15 +343,16 @@ export const DOCS_TRUSTED = {
   lenis: { label: 'Lenis smooth scroll', resolve: 'lenis', id: '/darkroomengineering/lenis', cdn: 'unpkg lenis@1 (confirm exact file via lookup)', aura: ['aura_motion_smooth wiring'] },
   iconify: { label: 'Iconify icons', resolve: 'iconify', id: null, cdn: 'https://code.iconify.design/iconify-icon/1.0.7/iconify-icon.min.js', aura: ['installGuide iconify-icon dep'] },
 };
-const DOCS_STALE_MARKERS = [
-  { lib: 'lenis', re: /studio-freight/i, fix: 'Package renamed studio-freight -> lenis. Swap the import/CDN path, keep option names; look unchanged.' },
+const DOCS_RULES = [
+  { id: 'lenis-renamed-package', lib: 'lenis', severity: 'fix', re: /studio-freight/i, confidence: 'high', message: 'Lenis renamed from studio-freight', fix: 'Package renamed studio-freight -> lenis. Swap the import/CDN path, keep option names; look unchanged.', source: 'https://github.com/darkroomengineering/lenis' },
+  { id: 'gsap-scrolltrigger-registration', lib: 'gsap', severity: 'review', test: (code) => /ScrollTrigger/.test(code) && !/registerPlugin\s*\([^)]*ScrollTrigger/.test(code), confidence: 'medium', message: 'ScrollTrigger is referenced without a visible gsap.registerPlugin(ScrollTrigger)', fix: 'Register ScrollTrigger in module builds (gsap.registerPlugin(ScrollTrigger)); keep animation timing and look unchanged.', source: 'https://gsap.com/docs/v3/Plugins/ScrollTrigger/' },
+  { id: 'tailwind-v3-at-directives', lib: 'tailwind', severity: 'review', re: /@tailwind\s+(base|components|utilities)\b/, confidence: 'medium', message: 'Tailwind v3 @tailwind directives detected', fix: 'Confirm your Tailwind major via fresh docs; v4 uses @import "tailwindcss" and a browser build. Keep tokens/classes visually equivalent.', source: 'https://tailwindcss.com/docs/upgrade-guide' },
+  { id: 'tailwind-play-cdn', lib: 'tailwind', severity: 'review', re: /cdn\.tailwindcss\.com/i, confidence: 'medium', message: 'Tailwind Play CDN detected', fix: 'Confirm v3 Play CDN vs v4 @tailwindcss/browser build via lookup; keep design identical.', source: 'https://tailwindcss.com/docs/installation/play-cdn' },
+  { id: 'gsap-cdn-pin', lib: 'gsap', severity: 'review', re: /cdnjs\.cloudflare\.com\/ajax\/libs\/gsap\/[\d.]+/i, confidence: 'low', message: 'Pinned GSAP CDN version detected', fix: 'Confirm the latest 3.x pin via lookup; keep behavior and look unchanged.', source: 'https://gsap.com/docs/v3/Installation/' },
+  { id: 'lenis-cdn-pin', lib: 'lenis', severity: 'review', re: /unpkg\.com\/lenis/i, confidence: 'low', message: 'Pinned Lenis CDN file detected', fix: 'Confirm the latest 1.x file via lookup; keep option names and look unchanged.', source: 'https://github.com/darkroomengineering/lenis' },
+  { id: 'iconify-cdn-pin', lib: 'iconify', severity: 'review', re: /iconify-icon\/[\d.]+/i, confidence: 'low', message: 'Pinned Iconify icon version detected', fix: 'Confirm the latest iconify-icon pin via lookup; keep icon markup unchanged.', source: 'https://iconify.design/docs/iconify-icon/' },
 ];
-const DOCS_PIN_HINTS = [
-  { lib: 'tailwind', re: /cdn\.tailwindcss\.com/i, check: 'Confirm v3 Play CDN vs v4 @tailwindcss/browser build via lookup.' },
-  { lib: 'gsap', re: /cdnjs\.cloudflare\.com\/ajax\/libs\/gsap\/[\d.]+/i, check: 'Confirm latest 3.x pin via lookup.' },
-  { lib: 'lenis', re: /unpkg\.com\/lenis/i, check: 'Confirm latest 1.x file via lookup.' },
-  { lib: 'iconify', re: /iconify-icon\/[\d.]+/i, check: 'Confirm latest iconify-icon pin via lookup.' },
-];
+const DOCS_PIN_HINTS = DOCS_RULES.filter((r) => r.id.endsWith('-pin') || r.id.endsWith('-cdn')).map((r) => ({ lib: r.lib, re: r.re, check: r.fix }));
 const DOCS_DEP_TO_LIB = { tailwindcss: 'tailwind', gsap: 'gsap', 'gsap-ScrollTrigger': 'gsap', 'iconify-icon': 'iconify' };
 function docsBad(msg) { const e = new Error(msg); e.code = 'BAD_ARGS'; throw e; }
 export function docsStampFor(deps) {
@@ -386,21 +387,38 @@ export function buildDocsCheck(input = {}) {
   if (!code.trim()) docsBad('code_excerpt must not be empty');
   if (code.length > 20000) docsBad('code_excerpt is ' + code.length + ' chars — paste excerpts under 20000 chars, not full pages');
   const note = typeof input.docs_note === 'string' && input.docs_note.trim() ? input.docs_note.trim() : null;
-  const fixes = [];
-  for (const m of DOCS_STALE_MARKERS) {
-    if (m.re.test(code)) fixes.push({ lib: m.lib, fix: m.fix });
+  const findings = [];
+  for (const rule of DOCS_RULES) {
+    const hit = rule.re ? rule.re.test(code) : rule.test(code);
+    if (!hit) continue;
+    findings.push({
+      rule: rule.id, lib: rule.lib, severity: rule.severity,
+      message: rule.message, why: 'Static heuristic matched the excerpt; live docs were not fetched.',
+      fix: rule.fix, confidence: rule.confidence, source: rule.source,
+    });
   }
-  const needs = [];
+  const fixes = findings.filter((f) => f.severity === 'fix');
+  const pinNeeds = [];
   for (const h of DOCS_PIN_HINTS) {
-    if (h.re.test(code) && !needs.includes(h.lib + ': ' + h.check)) needs.push(h.lib + ': ' + h.check);
+    if (h.re.test(code) && !pinNeeds.includes(h.lib + ': ' + h.check)) pinNeeds.push(h.lib + ': ' + h.check);
   }
-  if (note) needs.push('agent-reported docs change: ' + note.slice(0, 200));
+  const needs = [...pinNeeds, ...(note ? ['agent-reported docs change: ' + note.slice(0, 200)] : [])];
+  const needsReview = findings.some((f) => f.severity === 'review');
+  const verdict = fixes.length ? 'needs-update' : (needsReview ? 'review' : (note ? 'current' : 'unverified'));
   return {
     library: raw,
-    verdict: fixes.length ? 'needs-update' : 'current',
+    verdict,
+    findings,
     fixes,
     needs_check: needs,
-    rule: 'Fresh docs win on API, but edits must preserve the look — adapt Aura code, never restyle.',
-    stamp: { status: fixes.length || note ? 'checked-with-findings' : 'checked', findings: fixes.length + (note ? 1 : 0) },
+    rule: 'Fresh docs win on API, but edits must preserve the look — adapt Aura code, never restyle. This is a static heuristic; it does not fetch docs.',
+    provenance: {
+      mode: 'static-heuristic',
+      docs_evidence: note ? 'docs_note supplied' : null,
+      rules_checked: DOCS_RULES.length,
+      confidence: fixes.length ? 'medium' : (findings.length ? 'low' : (note ? 'medium' : 'none')),
+    },
+    next_step: { tool: 'aura_docs_plan', arguments: { library: raw, need: 'Verify the current API and version pins against fresh docs' }, why: 'Confirm the API via Context7/current official docs before changing code; keep the look identical.' },
+    stamp: { status: verdict === 'needs-update' || verdict === 'review' ? 'checked-with-findings' : (verdict === 'current' ? 'checked' : 'unchecked'), findings: findings.length },
   };
 }

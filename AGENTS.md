@@ -1,12 +1,12 @@
-# Agent instructions — Aura Components MCP v2.0
+# Agent instructions — Aura Components MCP v2.5
 
-Read `.aura-components version 2.0/00_START_HERE.md` first when working on this project. Then load only the active session file and the specific product specs it references.
+Read `README.md` and `SETUP.md` first when working on this project. Then load only the active plan file (if present) and the specific files for the task.
 
 ## General behaviour
 
 - Inspect the actual current repository; documentation may be stale.
 - Preserve the user's uncommitted work and never work directly on main.
-- Use a bounded plan, implement one cohesive slice, test it, independently review the diff and record the outcome.
+- Use a bounded plan, implement one cohesive slice, test it, independently review the diff when a reviewer is available, and record the outcome.
 - Treat source as truth and generated `dist/` as build output.
 - Read `scripts/build.mjs` before moving modules.
 - Do not add a dependency without an ADR and user-approved reason.
@@ -15,9 +15,9 @@ Read `.aura-components version 2.0/00_START_HERE.md` first when working on this 
 - Preserve free-only access, URL guards, resource caps and optional browser behaviour.
 - No public push, npm publish, release tag or destructive git operation without direct user approval.
 
-## Five-session execution
+## Execution and progress
 
-Follow the five files in `.aura-components version 2.0/01_EXECUTION_PLAN/` in order. Do not silently skip gates or perform all five sessions at once. Update `.aura-components version 2.0/03_ENGINEERING_PLAYBOOK/PROGRESS.md` after every session.
+Follow the active plan and its phase gates in order. Do not silently skip gates or perform multiple phases at once. Record verification results in the active plan or session notes when docs are not present.
 
 ## Code review
 

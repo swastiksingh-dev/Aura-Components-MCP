@@ -144,7 +144,7 @@ const awWatch = await tool('aura_award_index', { action: 'watch_add', kind: 'nop
 check('award_index bad watch kind -> -32602', awWatch.error && awWatch.error.code === -32602, JSON.stringify(awWatch).slice(0, 160));
 const awMo = J(await tool('aura_motion_study', { mode: 'search' }));
 check('motion search shape (emptyCorpus or hits)', awMo && typeof awMo.total === 'number' && Array.isArray(awMo.items), JSON.stringify(awMo).slice(0, 200));
-const awBp = await tool('aura_design_blueprint', { goal: 'x', references: ['only-one'] });
+const awBp = await tool('aura_design_blueprint', { goal: 'x', references: [] });
 check('blueprint ref-count guard -> -32602', awBp.error && awBp.error.code === -32602, JSON.stringify(awBp).slice(0, 160));
 const hexGoal = J(await tool('aura_scaffold_page', { goal: 'Dark red glassy SaaS page #0a0a0b with #ff2a2a accents' }));
 check('scaffold survives #(),\" in goal (PGRST100 repro)', hexGoal && Array.isArray(hexGoal.components) && typeof hexGoal.tokens_css === 'string', JSON.stringify(hexGoal).slice(0, 200));

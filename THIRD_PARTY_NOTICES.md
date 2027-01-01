@@ -1,4 +1,4 @@
-# Third-party notices
+# Third-party notices — Aura Components MCP v2.5.0
 
 ## Awwwards MCP (behavioral inspiration)
 
@@ -29,5 +29,5 @@
 Awwwards screenshots, site designs, and creator work remain the property of
 Awwwards and the credited creators. This project caches metadata conservatively,
 links sources and attribution on every record, and does not mirror or
-redistribute artwork collections. See README (Ethics & terms) and the
-upstream repository's terms notes.
+redistribute artwork collections. Check the README limits and the upstream
+Awwwards/Awwwards-mcp terms before reusing content or media.

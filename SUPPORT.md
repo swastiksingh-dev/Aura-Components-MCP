@@ -1,4 +1,4 @@
-# Support
+# Support — Aura Components MCP v2.5.0
 
 Questions, bugs, and ideas live in GitHub Issues:
 
